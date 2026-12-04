@@ -75,6 +75,9 @@ func initializeScenario(sc *godog.ScenarioContext) {
 	sc.Step(`^the log says "([^"]*)"$`, s.theLogSays)
 	sc.Step(`^a download of the range "([^"]*)" of (\S+) has read its first (\d+) bytes$`, s.aDownloadHasReadItsFirstBytes)
 	sc.Step(`^the download ends with all (\d+) bytes$`, s.theDownloadEndsWithAllBytes)
+	sc.Step(`^POST /upload arrives with (\d+) random bytes( and the SDK's headers)?$`, s.uploadArrivesWithRandomBytes)
+	sc.Step(`^an upload of (\d+) bytes is cut by the client after (\d+) bytes$`, s.anUploadIsCutByTheClient)
+	sc.Step(`^the log has no line at level ERROR$`, s.theLogHasNoLineAtLevelError)
 }
 
 type service struct {
@@ -138,7 +141,12 @@ func (s *service) arrivesAsTheSDKSendsIt(method, path string) error {
 	if strings.HasPrefix(path, "/download/") {
 		header.Set("Range", "bytes=0-65535")
 	}
-	return s.send(method, path, header, nil)
+	var body []byte
+	if path == "/upload" {
+		setTheSDKUploadHeaders(header)
+		body = randomBytes(65536)
+	}
+	return s.send(method, path, header, body)
 }
 
 func (s *service) arrivesWithTheRange(method, path, byteRange string) error {
@@ -262,6 +270,15 @@ func (s *service) theLogHasCallLinesFor(want int, method, path string, status in
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func (s *service) theLogHasNoLineAtLevelError() error {
+	for line := range strings.SplitSeq(s.log.String(), "\n") {
+		if strings.Contains(line, `"level":"ERROR"`) {
+			return fmt.Errorf("the log has a line at level ERROR: %s", line)
+		}
+	}
+	return nil
 }
 
 func (s *service) callLinesFor(method, path string, status int) int {

@@ -22,5 +22,6 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("GET /health", a.health)
 	mux.Handle("GET /api/files", a.record(http.HandlerFunc(a.files)))
 	mux.Handle("GET /download/{fileName}", a.record(http.HandlerFunc(a.download)))
+	mux.Handle("POST /upload", a.record(http.HandlerFunc(a.upload)))
 	return mux
 }
