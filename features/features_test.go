@@ -66,6 +66,10 @@ func initializeScenario(sc *godog.ScenarioContext) {
 	sc.Step(`^the files are:$`, s.theFilesAre)
 	sc.Step(`^the log has (\d+) call lines?$`, s.theLogHasCallLines)
 	sc.Step(`^the log has (\d+) call lines? for (GET|HEAD|POST) (\S+) with status (\d+)$`, s.theLogHasCallLinesFor)
+	sc.Step(`^(GET|HEAD|POST) (\S+) arrives with the range "([^"]*)"$`, s.arrivesWithTheRange)
+	sc.Step(`^the answer has no header (\S+)$`, s.theAnswerHasNoHeader)
+	sc.Step(`^the body has (\d+) bytes$`, s.theBodyHasBytes)
+	sc.Step(`^the error code is "([^"]*)"$`, s.theErrorCodeIs)
 }
 
 type service struct {
@@ -125,6 +129,15 @@ func (s *service) arrives(method, path string) error {
 func (s *service) arrivesAsTheSDKSendsIt(method, path string) error {
 	header := http.Header{}
 	header.Set("Cache-Control", "no-store")
+	if strings.HasPrefix(path, "/download/") {
+		header.Set("Range", "bytes=0-65535")
+	}
+	return s.send(method, path, header, nil)
+}
+
+func (s *service) arrivesWithTheRange(method, path, byteRange string) error {
+	header := http.Header{}
+	header.Set("Range", byteRange)
 	return s.send(method, path, header, nil)
 }
 
@@ -177,6 +190,35 @@ func (s *service) theBodyIs(body string) error {
 func (s *service) theBodyIsEmpty() error {
 	if len(s.answer) != 0 {
 		return fmt.Errorf("the body is %q, want it empty", s.answer)
+	}
+	return nil
+}
+
+func (s *service) theAnswerHasNoHeader(name string) error {
+	if values := s.answerHeader.Values(name); len(values) != 0 {
+		return fmt.Errorf("the header %s is %q, want none", name, values)
+	}
+	return nil
+}
+
+func (s *service) theBodyHasBytes(want int) error {
+	if len(s.answer) != want {
+		return fmt.Errorf("the body has %d bytes, want %d", len(s.answer), want)
+	}
+	return nil
+}
+
+func (s *service) theErrorCodeIs(code string) error {
+	var answer struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(s.answer, &answer); err != nil {
+		return fmt.Errorf("the answer is not an error body: %s", s.answer)
+	}
+	if answer.Error.Code != code {
+		return fmt.Errorf("the error code is %q, want %q: %s", answer.Error.Code, code, s.answer)
 	}
 	return nil
 }

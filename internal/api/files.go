@@ -21,6 +21,15 @@ var testFiles = []testFile{
 	{Name: "test-1024MB.bin", Size: 1073741824, Label: "1024 MB"},
 }
 
+func findFile(name string) (testFile, bool) {
+	for _, file := range testFiles {
+		if file.Name == name {
+			return file, true
+		}
+	}
+	return testFile{}, false
+}
+
 func (a *API) files(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		Files []testFile `json:"files"`
