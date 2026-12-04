@@ -53,10 +53,12 @@ func initializeScenario(sc *godog.ScenarioContext) {
 
 	sc.Step(`^the service runs$`, s.runs)
 	sc.Step(`^(GET|HEAD|POST) (\S+) arrives$`, s.arrives)
+	sc.Step(`^(GET|POST) (\S+) arrives as the SDK sends it$`, s.arrivesAsTheSDKSendsIt)
 	sc.Step(`^the answer is (\d+)$`, s.theAnswerIs)
 	sc.Step(`^the header (\S+) is "([^"]*)"$`, s.theHeaderIs)
 	sc.Step(`^the body is "([^"]*)"$`, s.theBodyIs)
 	sc.Step(`^the body is empty$`, s.theBodyIsEmpty)
+	sc.Step(`^the files are:$`, s.theFilesAre)
 }
 
 type service struct {
@@ -110,10 +112,21 @@ func (s *service) runs() error {
 }
 
 func (s *service) arrives(method, path string) error {
-	req, err := http.NewRequest(method, "http://"+s.addr+path, nil)
+	return s.send(method, path, http.Header{}, nil)
+}
+
+func (s *service) arrivesAsTheSDKSendsIt(method, path string) error {
+	header := http.Header{}
+	header.Set("Cache-Control", "no-store")
+	return s.send(method, path, header, nil)
+}
+
+func (s *service) send(method, path string, header http.Header, body []byte) error {
+	req, err := http.NewRequest(method, "http://"+s.addr+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
+	req.Header = header
 
 	client := &http.Client{Timeout: waitLimit}
 	resp, err := client.Do(req)

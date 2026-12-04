@@ -16,5 +16,6 @@ func New(logger *slog.Logger) *API {
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", a.health)
+	mux.HandleFunc("GET /api/files", a.files)
 	return mux
 }
