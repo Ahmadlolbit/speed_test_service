@@ -16,3 +16,9 @@ Feature: Upload
     When an upload of 8388608 bytes is cut by the client after 1048576 bytes
     Then the log has 1 call line for POST /upload with status 400
     And the log has no line at level ERROR
+
+  Scenario: An upload over 16 MiB answers 413
+    Given the service runs
+    When POST /upload arrives with 16777217 random bytes and the SDK's headers
+    Then the answer is 413
+    And the error code is "too_large"
