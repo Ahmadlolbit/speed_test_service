@@ -84,6 +84,8 @@ func initializeScenario(sc *godog.ScenarioContext) {
 	sc.Step(`^it stops and names every bad value$`, s.stopsAndNamesEveryBadValue)
 	sc.Step(`^(GET|HEAD|POST) (\S+) arrives with the username "([^"]*)" and the password "([^"]*)"$`, s.arrivesWithTheCredentials)
 	sc.Step(`^(GET|POST) (\S+) arrives as the SDK sends it with the username "([^"]*)" and the password "([^"]*)"$`, s.arrivesAsTheSDKSendsItWithTheCredentials)
+	sc.Step(`^SDK (1\.0\.3|1\.1\.0) runs a full test$`, s.sdkRunsAFullTest)
+	sc.Step(`^every answer was one the SDK accepts$`, s.everyAnswerWasOneTheSDKAccepts)
 }
 
 type service struct {
@@ -99,6 +101,7 @@ type service struct {
 
 	answerHeader http.Header
 	download     chan download
+	sdkAnswers   []sdkAnswer
 }
 
 func (s *service) start() error {

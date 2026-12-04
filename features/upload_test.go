@@ -3,7 +3,6 @@ package features
 import (
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"net/http"
 )
 
@@ -42,21 +41,7 @@ func (b *cutBody) Read(p []byte) (int, error) {
 }
 
 func (s *service) anUploadIsCutByTheClient(size, after int64) error {
-	req, err := http.NewRequest(http.MethodPost, "http://"+s.addr+"/upload", &cutBody{left: after})
-	if err != nil {
-		return err
-	}
-	req.ContentLength = size
-	setTheSDKUploadHeaders(req.Header)
-
-	client := &http.Client{Timeout: waitLimit}
-	resp, err := client.Do(req)
-	if err == nil {
-		resp.Body.Close()
-		return fmt.Errorf("the upload was not cut: the answer is %d", resp.StatusCode)
-	}
-	if !errors.Is(err, errCut) {
-		return fmt.Errorf("the upload failed for another reason: %w", err)
-	}
-	return nil
+	run := &sdkRun{service: s, client: &http.Client{Timeout: waitLimit}, header: http.Header{}}
+	run.cutUpload(size, after)
+	return errors.Join(run.errs...)
 }
