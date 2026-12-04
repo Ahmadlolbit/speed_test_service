@@ -3,7 +3,7 @@ export
 
 BINARY := bin/speed_test_service
 
-.PHONY: run build test lint
+.PHONY: run build test lint up
 
 run:
 	go run .
@@ -17,3 +17,6 @@ test:
 lint:
 	@unformatted=$$(gofmt -l .); if [ -n "$$unformatted" ]; then echo "$$unformatted"; exit 1; fi
 	go vet ./...
+
+up:
+	docker compose up -d --build
