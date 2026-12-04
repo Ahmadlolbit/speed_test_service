@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 
+	"github.com/Ahmadlolbit/speed_test_service/internal/api"
 	"github.com/Ahmadlolbit/speed_test_service/internal/config"
 	"github.com/Ahmadlolbit/speed_test_service/internal/server"
 )
@@ -29,7 +29,7 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger,
 	}
 	level.Set(cfg.LogLevel)
 
-	srv := server.New(cfg.HTTPAddr, http.NewServeMux(), logger)
+	srv := server.New(cfg.HTTPAddr, api.New(logger).Routes(), logger)
 
 	logger.Info("starting http server", "addr", cfg.HTTPAddr)
 	if err := srv.Run(ctx); err != nil {
