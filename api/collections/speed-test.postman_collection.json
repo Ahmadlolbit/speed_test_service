@@ -1,0 +1,561 @@
+{
+  "info": {
+    "name": "Speed Test API",
+    "description": "# Speed Test API\n\nThe five calls the SDK sends to measure ping, download and upload: HEAD and GET /health, GET /api/files, GET /download/{fileName} with one byte range, and POST /upload. It answers them as SDK 1.0.3 and 1.1.0 send them.\n\nRoutes at the root of the service's one port (HTTP_ADDR, :8080 by default), registered in internal/api/api.go. HTTP/1.1 only. Nothing is stored: the files are ten fixed names and sizes over random bytes, and an upload is read and dropped.\n\n## Auth\n\nHTTP Basic, on everything but /health, and only when the service has both BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set. With neither set every call is open; one without the other stops the start. The collection root sends {{username}} and {{password}}; the two Health requests are noauth. No or wrong credentials answer 401 unauthenticated with WWW-Authenticate: Basic realm=\"Speed Test\". /health answers 200 with or without them, right or wrong, and an unknown path answers 404 without them.\n\n## Errors\n\nEvery error the service writes is { \"error\": { \"code\", \"message\" } } with Content-Type: application/json:\n\n| status | code | message |\n| ------ | ---- | ------- |\n| 401 | unauthenticated | The username or password is missing or wrong. |\n| 404 | unknown_file | No test file has this name. |\n| 413 | too_large | The body is over 16 MiB. |\n\nAn unknown path (404) and a wrong method (405) are answered by the router as plain text. The SDK acts on the status of an error answer, never on its body.\n\n## What to set\n\nbaseUrl is http://localhost:8080, a service on your own machine. For a service with credentials set, put its username and password in the collection's username and password variables, which are committed empty; a service started with BASIC_AUTH_USERNAME=user and BASIC_AUTH_PASSWORD=pass takes user and pass. With credentials off they can stay empty. There is no environment file.\n\n## Run order\n\nAny order; no call changes anything. A full run of the SDK goes Health (HEAD once, then GET), Files, Transfer (the download, then the upload).\n\n## Where it lives in the code\n\ninternal/api/api.go (the routes), internal/api/health.go, internal/api/files.go, internal/api/download.go, internal/api/upload.go (the handlers), internal/api/middleware.go (the credentials), internal/api/answer.go (the errors).\n\n---\n\nThis collection is generated into Postman from the repo. Edits made in the Postman UI are overwritten on the next sync. To experiment, duplicate the collection, work on the copy, then update the committed file.\n\nResponse examples are captured from a local run of the service with the credentials user and pass; the Date header is left out, and the JSON bodies are shown indented.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "basic",
+    "basic": [
+      {
+        "key": "username",
+        "value": "{{username}}",
+        "type": "string"
+      },
+      {
+        "key": "password",
+        "value": "{{password}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string",
+      "description": "Origin of the service."
+    },
+    {
+      "key": "username",
+      "value": "",
+      "type": "string",
+      "description": "The service's BASIC_AUTH_USERNAME. Empty when credentials are off."
+    },
+    {
+      "key": "password",
+      "value": "",
+      "type": "string",
+      "description": "The service's BASIC_AUTH_PASSWORD. Empty when credentials are off."
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "description": "Whether the service answers. Open even when credentials are set.",
+      "item": [
+        {
+          "name": "Check that the service answers, without a body [speedTestHealthHead]",
+          "request": {
+            "method": "HEAD",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Answers 200 with the headers of GET /health and no body. The SDK sends one HEAD first in a full run and ignores the answer.\n\nAuth: none. noauth. /health is open even when the service has credentials set.\n\nURL: HEAD /health (internal/api/api.go, Routes). The GET pattern answers HEAD too.\n\nController: internal/api/health.go (*API).health.\n\nResponse shape: no body; Content-Type: application/octet-stream, Content-Length: 2, Cache-Control: no-store.\n\nErrors: none of its own. Another method answers 405.\n\n### Response samples\n\n#### 200 The service answers\nNo body."
+          },
+          "response": [
+            {
+              "name": "200 - The service answers",
+              "originalRequest": {
+                "method": "HEAD",
+                "header": [],
+                "auth": {
+                  "type": "noauth"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/health",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "health"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "text",
+              "header": [
+                {
+                  "key": "Cache-Control",
+                  "value": "no-store",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Type",
+                  "value": "application/octet-stream",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Length",
+                  "value": "2",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "Ping the service [speedTestHealthShow]",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Answers 200 with the body OK. The SDK times each call: 5 to warm up, then one after another on one connection until the ping phase ends. It reads only the status.\n\nAuth: none. noauth. /health is open even when the service has credentials set, and a wrong Authorization header is ignored.\n\nURL: GET /health (internal/api/api.go, Routes). No log line is written for it.\n\nController: internal/api/health.go (*API).health.\n\nResponse shape: the two bytes OK; Content-Type: application/octet-stream, Content-Length: 2, Cache-Control: no-store.\n\nErrors: none of its own. Another method answers 405.\n\n### Response samples\n\n#### 200 The service answers\n```\nOK\n```"
+          },
+          "response": [
+            {
+              "name": "200 - The service answers",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "auth": {
+                  "type": "noauth"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/health",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "health"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "text",
+              "header": [
+                {
+                  "key": "Cache-Control",
+                  "value": "no-store",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Type",
+                  "value": "application/octet-stream",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Length",
+                  "value": "2",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": "OK"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Files",
+      "description": "The test files the SDK downloads from.",
+      "item": [
+        {
+          "name": "List the test files [speedTestFilesIndex]",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/files",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "files"
+              ]
+            },
+            "description": "Lists the ten test files the SDK picks its download ranges from, always the same ten. Only a full run of the SDK calls it; it needs all three keys of every file.\n\nAuth: HTTP Basic with {{username}} and {{password}}, inherited from the collection root. Checked only when the service has BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set (internal/api/middleware.go, (*API).authenticate); with neither set the call is open and a header sent anyway is ignored. No or wrong credentials answer 401 unauthenticated with WWW-Authenticate: Basic realm=\"Speed Test\".\n\nURL: GET /api/files (internal/api/api.go, Routes).\n\nController: internal/api/files.go (*API).files.\n\nResponse shape: { files: [ { name, size, label } ] }.\n- name: the file name to ask for at /download/{fileName}.\n- size: in bytes; MB in the names and labels means 1,048,576 bytes.\n- label: display text.\n\nErrors:\n- 401 unauthenticated: \"The username or password is missing or wrong.\" Only when the service has credentials set; the answer carries WWW-Authenticate: Basic realm=\"Speed Test\".\nEvery error the service writes is { \"error\": { \"code\", \"message\" } }.\n\n### Response samples\n\n#### 200 The ten test files\n```json\n{\n  \"files\": [\n    {\n      \"name\": \"test-1MB.bin\",\n      \"size\": 1048576,\n      \"label\": \"1 MB\"\n    },\n    {\n      \"name\": \"test-5MB.bin\",\n      \"size\": 5242880,\n      \"label\": \"5 MB\"\n    },\n    {\n      \"name\": \"test-10MB.bin\",\n      \"size\": 10485760,\n      \"label\": \"10 MB\"\n    },\n    {\n      \"name\": \"test-25MB.bin\",\n      \"size\": 26214400,\n      \"label\": \"25 MB\"\n    },\n    {\n      \"name\": \"test-50MB.bin\",\n      \"size\": 52428800,\n      \"label\": \"50 MB\"\n    },\n    {\n      \"name\": \"test-100MB.bin\",\n      \"size\": 104857600,\n      \"label\": \"100 MB\"\n    },\n    {\n      \"name\": \"test-200MB.bin\",\n      \"size\": 209715200,\n      \"label\": \"200 MB\"\n    },\n    {\n      \"name\": \"test-300MB.bin\",\n      \"size\": 314572800,\n      \"label\": \"300 MB\"\n    },\n    {\n      \"name\": \"test-500MB.bin\",\n      \"size\": 524288000,\n      \"label\": \"500 MB\"\n    },\n    {\n      \"name\": \"test-1024MB.bin\",\n      \"size\": 1073741824,\n      \"label\": \"1024 MB\"\n    }\n  ]\n}\n```"
+          },
+          "response": [
+            {
+              "name": "200 - The ten test files",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "auth": {
+                  "type": "basic",
+                  "basic": [
+                    {
+                      "key": "username",
+                      "value": "user",
+                      "type": "string"
+                    },
+                    {
+                      "key": "password",
+                      "value": "pass",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/api/files",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "files"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"files\": [\n    {\n      \"name\": \"test-1MB.bin\",\n      \"size\": 1048576,\n      \"label\": \"1 MB\"\n    },\n    {\n      \"name\": \"test-5MB.bin\",\n      \"size\": 5242880,\n      \"label\": \"5 MB\"\n    },\n    {\n      \"name\": \"test-10MB.bin\",\n      \"size\": 10485760,\n      \"label\": \"10 MB\"\n    },\n    {\n      \"name\": \"test-25MB.bin\",\n      \"size\": 26214400,\n      \"label\": \"25 MB\"\n    },\n    {\n      \"name\": \"test-50MB.bin\",\n      \"size\": 52428800,\n      \"label\": \"50 MB\"\n    },\n    {\n      \"name\": \"test-100MB.bin\",\n      \"size\": 104857600,\n      \"label\": \"100 MB\"\n    },\n    {\n      \"name\": \"test-200MB.bin\",\n      \"size\": 209715200,\n      \"label\": \"200 MB\"\n    },\n    {\n      \"name\": \"test-300MB.bin\",\n      \"size\": 314572800,\n      \"label\": \"300 MB\"\n    },\n    {\n      \"name\": \"test-500MB.bin\",\n      \"size\": 524288000,\n      \"label\": \"500 MB\"\n    },\n    {\n      \"name\": \"test-1024MB.bin\",\n      \"size\": 1073741824,\n      \"label\": \"1024 MB\"\n    }\n  ]\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Transfer",
+      "description": "The bytes the SDK counts: a range down, random bytes up.",
+      "item": [
+        {
+          "name": "Download a range of a test file [speedTestDownloadShow]",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Range",
+                "value": "bytes=0-262143",
+                "type": "text",
+                "description": "One range, start and end both included, inside the file. The SDK always sends one."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/download/:fileName",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "download",
+                ":fileName"
+              ],
+              "variable": [
+                {
+                  "key": "fileName",
+                  "value": "test-1MB.bin",
+                  "description": "One of the ten names of GET /api/files. Another name answers 404 unknown_file."
+                }
+              ]
+            },
+            "description": "Answers 206 with exactly the asked bytes of a test file. The bytes are random, made once at start and repeated; nothing is on disk. The SDK needs 206 and a Content-Range header and reads the body to its end.\n\nAuth: HTTP Basic with {{username}} and {{password}}, inherited from the collection root. Checked only when the service has BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set (internal/api/middleware.go, (*API).authenticate); with neither set the call is open and a header sent anyway is ignored. No or wrong credentials answer 401 unauthenticated with WWW-Authenticate: Basic realm=\"Speed Test\".\n\nURL: GET /download/{fileName} (internal/api/api.go, Routes).\n\nController: internal/api/download.go (*API).download.\n\n| object | name | type | required | description | example |\n| ------ | ---- | ---- | -------- | ----------- | ------- |\n| path | fileName | string | true | One of the ten names of GET /api/files. Another name answers 404 unknown_file. | test-1MB.bin |\n| header | Range | string | false | One range, start and end both included, inside the file. Without it the whole file comes back with 200. | bytes=0-262143 |\n\n\nResponse shape: the asked bytes; Content-Type: application/octet-stream, Content-Length (the range's length), Content-Range: bytes S-E/size, Accept-Ranges: bytes, Cache-Control: no-store. No Last-Modified, no ETag.\n\nErrors:\n- 401 unauthenticated: \"The username or password is missing or wrong.\" Only when the service has credentials set; the answer carries WWW-Authenticate: Basic realm=\"Speed Test\".\n- 404 unknown_file: \"No test file has this name.\"\nEvery error the service writes is { \"error\": { \"code\", \"message\" } }.\n\n### Response samples\n\n#### 206 The first 256 KiB of test-1MB.bin\nNo body.\n\n#### 401 No credentials\n```json\n{\n  \"error\": {\n    \"code\": \"unauthenticated\",\n    \"message\": \"The username or password is missing or wrong.\"\n  }\n}\n```\n\n#### 404 A file that is not one of the ten\n```json\n{\n  \"error\": {\n    \"code\": \"unknown_file\",\n    \"message\": \"No test file has this name.\"\n  }\n}\n```"
+          },
+          "response": [
+            {
+              "name": "206 - The first 256 KiB of test-1MB.bin",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Range",
+                    "value": "bytes=0-262143",
+                    "type": "text",
+                    "description": "One range, start and end both included, inside the file. The SDK always sends one."
+                  }
+                ],
+                "auth": {
+                  "type": "basic",
+                  "basic": [
+                    {
+                      "key": "username",
+                      "value": "user",
+                      "type": "string"
+                    },
+                    {
+                      "key": "password",
+                      "value": "pass",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/download/:fileName",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "download",
+                    ":fileName"
+                  ],
+                  "variable": [
+                    {
+                      "key": "fileName",
+                      "value": "test-1MB.bin",
+                      "description": "The file of this example."
+                    }
+                  ]
+                }
+              },
+              "status": "Partial Content",
+              "code": 206,
+              "_postman_previewlanguage": "text",
+              "header": [
+                {
+                  "key": "Accept-Ranges",
+                  "value": "bytes",
+                  "type": "text"
+                },
+                {
+                  "key": "Cache-Control",
+                  "value": "no-store",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Length",
+                  "value": "262144",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Range",
+                  "value": "bytes 0-262143/1048576",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Type",
+                  "value": "application/octet-stream",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": ""
+            },
+            {
+              "name": "401 - No credentials",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Range",
+                    "value": "bytes=0-262143",
+                    "type": "text",
+                    "description": "One range, start and end both included, inside the file. The SDK always sends one."
+                  }
+                ],
+                "auth": {
+                  "type": "noauth"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/download/:fileName",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "download",
+                    ":fileName"
+                  ],
+                  "variable": [
+                    {
+                      "key": "fileName",
+                      "value": "test-1MB.bin",
+                      "description": "The file of this example."
+                    }
+                  ]
+                }
+              },
+              "status": "Unauthorized",
+              "code": 401,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json",
+                  "type": "text"
+                },
+                {
+                  "key": "Www-Authenticate",
+                  "value": "Basic realm=\"Speed Test\"",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"unauthenticated\",\n    \"message\": \"The username or password is missing or wrong.\"\n  }\n}"
+            },
+            {
+              "name": "404 - A file that is not one of the ten",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Range",
+                    "value": "bytes=0-262143",
+                    "type": "text",
+                    "description": "One range, start and end both included, inside the file. The SDK always sends one."
+                  }
+                ],
+                "auth": {
+                  "type": "basic",
+                  "basic": [
+                    {
+                      "key": "username",
+                      "value": "user",
+                      "type": "string"
+                    },
+                    {
+                      "key": "password",
+                      "value": "pass",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/download/:fileName",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "download",
+                    ":fileName"
+                  ],
+                  "variable": [
+                    {
+                      "key": "fileName",
+                      "value": "test-2MB.bin",
+                      "description": "The file of this example."
+                    }
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"unknown_file\",\n    \"message\": \"No test file has this name.\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Upload random bytes [speedTestUploadStore]",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream",
+                "type": "text"
+              },
+              {
+                "key": "X-Speedcheck-Light",
+                "value": "1",
+                "type": "text",
+                "description": "The SDK sends it on every upload. The service does not read it."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "0123456789abcdef"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/upload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upload"
+              ]
+            },
+            "description": "Reads the body and drops it, then answers 204. The SDK sends 64 KiB to 8 MiB of random bytes with Content-Length; this request sends 16 bytes. Neither header is read. A body the client cuts is answered with 400 and no body to the connection the client has left, so only the log line shows it.\n\nAuth: HTTP Basic with {{username}} and {{password}}, inherited from the collection root. Checked only when the service has BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set (internal/api/middleware.go, (*API).authenticate); with neither set the call is open and a header sent anyway is ignored. No or wrong credentials answer 401 unauthenticated with WWW-Authenticate: Basic realm=\"Speed Test\".\n\nURL: POST /upload (internal/api/api.go, Routes).\n\nController: internal/api/upload.go (*API).upload.\n\n| object | name | type | required | description | example |\n| ------ | ---- | ---- | -------- | ----------- | ------- |\n| header | X-Speedcheck-Light | string | false | The SDK sends it on every upload. The service does not read it. | 1 |\n\n\nBody (application/octet-stream): any bytes, at most 16 MiB (16,777,216 bytes).\n\nResponse shape: no body.\n\nErrors:\n- 401 unauthenticated: \"The username or password is missing or wrong.\" Only when the service has credentials set; the answer carries WWW-Authenticate: Basic realm=\"Speed Test\".\n- 413 too_large: \"The body is over 16 MiB.\" A much larger body may see the connection closed instead.\nEvery error the service writes is { \"error\": { \"code\", \"message\" } }.\n\n### Response samples\n\n#### 204 Read and dropped\nNo body."
+          },
+          "response": [
+            {
+              "name": "204 - Read and dropped",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/octet-stream",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-Speedcheck-Light",
+                    "value": "1",
+                    "type": "text",
+                    "description": "The SDK sends it on every upload. The service does not read it."
+                  }
+                ],
+                "auth": {
+                  "type": "basic",
+                  "basic": [
+                    {
+                      "key": "username",
+                      "value": "user",
+                      "type": "string"
+                    },
+                    {
+                      "key": "password",
+                      "value": "pass",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/upload",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "upload"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "0123456789abcdef"
+                }
+              },
+              "status": "No Content",
+              "code": 204,
+              "_postman_previewlanguage": "text",
+              "header": [],
+              "cookie": [],
+              "body": ""
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
