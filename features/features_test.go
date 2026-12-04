@@ -58,9 +58,9 @@ func initializeScenario(sc *godog.ScenarioContext) {
 
 	sc.Step(`^the service runs$`, s.runs)
 	sc.Step(`^(GET|HEAD|POST) (\S+) arrives$`, s.arrives)
-	sc.Step(`^(GET|POST) (\S+) arrives as the SDK sends it$`, s.arrivesAsTheSDKSendsIt)
+	sc.Step(`^(GET|POST) (\S+) arrives as the SDK sends it(?: without credentials)?$`, s.arrivesAsTheSDKSendsIt)
 	sc.Step(`^the answer is (\d+)$`, s.theAnswerIs)
-	sc.Step(`^the header (\S+) is "([^"]*)"$`, s.theHeaderIs)
+	sc.Step(`^the header (\S+) is "(.*)"$`, s.theHeaderIs)
 	sc.Step(`^the body is "([^"]*)"$`, s.theBodyIs)
 	sc.Step(`^the body is empty$`, s.theBodyIsEmpty)
 	sc.Step(`^the files are:$`, s.theFilesAre)
@@ -78,17 +78,24 @@ func initializeScenario(sc *godog.ScenarioContext) {
 	sc.Step(`^POST /upload arrives with (\d+) random bytes( and the SDK's headers)?$`, s.uploadArrivesWithRandomBytes)
 	sc.Step(`^an upload of (\d+) bytes is cut by the client after (\d+) bytes$`, s.anUploadIsCutByTheClient)
 	sc.Step(`^the log has no line at level ERROR$`, s.theLogHasNoLineAtLevelError)
+	sc.Step(`^the service runs with the username "([^"]*)" and the password "([^"]*)"$`, s.runsWithTheCredentials)
+	sc.Step(`^(\w+) is set to "([^"]*)"$`, s.isSetTo)
+	sc.Step(`^the service starts$`, s.start)
+	sc.Step(`^it stops and names every bad value$`, s.stopsAndNamesEveryBadValue)
+	sc.Step(`^(GET|HEAD|POST) (\S+) arrives with the username "([^"]*)" and the password "([^"]*)"$`, s.arrivesWithTheCredentials)
+	sc.Step(`^(GET|POST) (\S+) arrives as the SDK sends it with the username "([^"]*)" and the password "([^"]*)"$`, s.arrivesAsTheSDKSendsItWithTheCredentials)
 }
 
 type service struct {
-	env    map[string]string
-	addr   string
-	cancel context.CancelFunc
-	done   chan struct{}
-	code   int
-	log    syncBuffer
-	status int
-	answer []byte
+	env     map[string]string
+	badKeys []string
+	addr    string
+	cancel  context.CancelFunc
+	done    chan struct{}
+	code    int
+	log     syncBuffer
+	status  int
+	answer  []byte
 
 	answerHeader http.Header
 	download     chan download
@@ -131,12 +138,87 @@ func (s *service) runs() error {
 	}
 }
 
+func (s *service) runsWithTheCredentials(username, password string) error {
+	s.env["BASIC_AUTH_USERNAME"] = username
+	s.env["BASIC_AUTH_PASSWORD"] = password
+	return s.runs()
+}
+
+func (s *service) isSetTo(key, value string) error {
+	s.env[key] = value
+	s.badKeys = append(s.badKeys, key)
+	return nil
+}
+
+func (s *service) stopsAndNamesEveryBadValue() error {
+	if err := s.waitForExit(); err != nil {
+		return err
+	}
+	if s.code == 0 {
+		return errors.New("the service exited with code 0, want a non-zero code")
+	}
+
+	var exiting []string
+	for line := range strings.SplitSeq(s.log.String(), "\n") {
+		if strings.Contains(line, `"msg":"exiting"`) {
+			exiting = append(exiting, line)
+		}
+	}
+	if len(exiting) != 1 {
+		return fmt.Errorf("the log has %d exiting lines, want 1: %s", len(exiting), s.log.String())
+	}
+	for _, key := range s.badKeys {
+		if !strings.Contains(exiting[0], key) {
+			return fmt.Errorf("the exiting line does not name %s: %s", key, exiting[0])
+		}
+	}
+	return nil
+}
+
+func (s *service) waitForExit() error {
+	deadline := time.After(waitLimit)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-s.done:
+			return nil
+		case <-deadline:
+			return errors.New("the service did not stop")
+		case <-ticker.C:
+			if s.serving() {
+				return fmt.Errorf("the service started and serves on %s", s.addr)
+			}
+		}
+	}
+}
+
 func (s *service) arrives(method, path string) error {
 	return s.send(method, path, http.Header{}, nil)
 }
 
-func (s *service) arrivesAsTheSDKSendsIt(method, path string) error {
+func (s *service) arrivesWithTheCredentials(method, path, username, password string) error {
 	header := http.Header{}
+	setBasicAuth(header, username, password)
+	return s.send(method, path, header, nil)
+}
+
+func (s *service) arrivesAsTheSDKSendsIt(method, path string) error {
+	return s.sendAsTheSDK(method, path, http.Header{})
+}
+
+func (s *service) arrivesAsTheSDKSendsItWithTheCredentials(method, path, username, password string) error {
+	header := http.Header{}
+	setBasicAuth(header, username, password)
+	return s.sendAsTheSDK(method, path, header)
+}
+
+func setBasicAuth(header http.Header, username, password string) {
+	(&http.Request{Header: header}).SetBasicAuth(username, password)
+}
+
+func (s *service) sendAsTheSDK(method, path string, header http.Header) error {
 	header.Set("Cache-Control", "no-store")
 	if strings.HasPrefix(path, "/download/") {
 		header.Set("Range", "bytes=0-65535")

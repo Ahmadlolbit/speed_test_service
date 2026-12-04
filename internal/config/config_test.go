@@ -23,8 +23,8 @@ func TestLoadReadsEveryKeyAndNamesABadLevel(t *testing.T) {
 		},
 		{
 			name: "every key is read",
-			env:  map[string]string{"LOG_LEVEL": "debug", "HTTP_ADDR": "127.0.0.1:9000"},
-			want: Config{LogLevel: slog.LevelDebug, HTTPAddr: "127.0.0.1:9000"},
+			env:  map[string]string{"LOG_LEVEL": "debug", "HTTP_ADDR": "127.0.0.1:9000", "BASIC_AUTH_USERNAME": "user", "BASIC_AUTH_PASSWORD": "pass"},
+			want: Config{LogLevel: slog.LevelDebug, HTTPAddr: "127.0.0.1:9000", Username: "user", Password: "pass"},
 		},
 		{
 			name:    "a bad level is named",

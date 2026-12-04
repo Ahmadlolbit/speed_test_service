@@ -29,7 +29,7 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger,
 	}
 	level.Set(cfg.LogLevel)
 
-	srv := server.New(cfg.HTTPAddr, api.New(logger).Routes(), logger)
+	srv := server.New(cfg.HTTPAddr, api.New(cfg.Username, cfg.Password, logger).Routes(), logger)
 
 	logger.Info("starting http server", "addr", cfg.HTTPAddr)
 	if err := srv.Run(ctx); err != nil {

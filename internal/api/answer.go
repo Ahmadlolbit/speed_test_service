@@ -12,8 +12,9 @@ type apiError struct {
 }
 
 var (
-	errUnknownFile = apiError{status: http.StatusNotFound, code: "unknown_file", message: "No test file has this name."}
-	errTooLarge    = apiError{status: http.StatusRequestEntityTooLarge, code: "too_large", message: "The body is over 16 MiB."}
+	errUnauthenticated = apiError{status: http.StatusUnauthorized, code: "unauthenticated", message: "The username or password is missing or wrong."}
+	errUnknownFile     = apiError{status: http.StatusNotFound, code: "unknown_file", message: "No test file has this name."}
+	errTooLarge        = apiError{status: http.StatusRequestEntityTooLarge, code: "too_large", message: "The body is over 16 MiB."}
 )
 
 type errorBody struct {

@@ -9,6 +9,8 @@ import (
 type Config struct {
 	LogLevel slog.Level
 	HTTPAddr string
+	Username string
+	Password string
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -17,6 +19,16 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		LogLevel: lookup(&errs, getenv, "LOG_LEVEL", slog.LevelInfo, level),
 		HTTPAddr: lookup(&errs, getenv, "HTTP_ADDR", ":8080", text),
+		Username: lookup(&errs, getenv, "BASIC_AUTH_USERNAME", "", text),
+		Password: lookup(&errs, getenv, "BASIC_AUTH_PASSWORD", "", text),
+	}
+
+	if (cfg.Username == "") != (cfg.Password == "") {
+		missing, given := "BASIC_AUTH_USERNAME", "BASIC_AUTH_PASSWORD"
+		if cfg.Password == "" {
+			missing, given = given, missing
+		}
+		errs = append(errs, fmt.Errorf("%s: must be set when %s is set", missing, given))
 	}
 
 	return cfg, errors.Join(errs...)
