@@ -70,6 +70,11 @@ func initializeScenario(sc *godog.ScenarioContext) {
 	sc.Step(`^the answer has no header (\S+)$`, s.theAnswerHasNoHeader)
 	sc.Step(`^the body has (\d+) bytes$`, s.theBodyHasBytes)
 	sc.Step(`^the error code is "([^"]*)"$`, s.theErrorCodeIs)
+	sc.Step(`^it is told to stop$`, s.stop)
+	sc.Step(`^it ends with exit code (\d+)$`, s.endsWithExitCode)
+	sc.Step(`^the log says "([^"]*)"$`, s.theLogSays)
+	sc.Step(`^a download of the range "([^"]*)" of (\S+) has read its first (\d+) bytes$`, s.aDownloadHasReadItsFirstBytes)
+	sc.Step(`^the download ends with all (\d+) bytes$`, s.theDownloadEndsWithAllBytes)
 }
 
 type service struct {
@@ -83,6 +88,7 @@ type service struct {
 	answer []byte
 
 	answerHeader http.Header
+	download     chan download
 }
 
 func (s *service) start() error {
@@ -190,6 +196,20 @@ func (s *service) theBodyIs(body string) error {
 func (s *service) theBodyIsEmpty() error {
 	if len(s.answer) != 0 {
 		return fmt.Errorf("the body is %q, want it empty", s.answer)
+	}
+	return nil
+}
+
+func (s *service) endsWithExitCode(code int) error {
+	if s.code != code {
+		return fmt.Errorf("the service ended with code %d, want %d: %s", s.code, code, s.log.String())
+	}
+	return nil
+}
+
+func (s *service) theLogSays(text string) error {
+	if !strings.Contains(s.log.String(), text) {
+		return fmt.Errorf("the log does not say %q: %s", text, s.log.String())
 	}
 	return nil
 }

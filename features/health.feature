@@ -16,3 +16,11 @@ Feature: Health
     And the header Cache-Control is "no-store"
     And the header Content-Length is "2"
     And the body is empty
+
+  Scenario: A running download ends when the service is told to stop
+    Given the service runs
+    And a download of the range "bytes=0-67108863" of test-1024MB.bin has read its first 65536 bytes
+    When it is told to stop
+    Then the download ends with all 67108864 bytes
+    And it ends with exit code 0
+    And the log says "http server stopped"
