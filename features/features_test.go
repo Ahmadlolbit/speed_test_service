@@ -3,11 +3,13 @@ package features
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,7 +19,10 @@ import (
 	"github.com/Ahmadlolbit/speed_test_service/internal/app"
 )
 
-const waitLimit = 30 * time.Second
+const (
+	waitLimit = 30 * time.Second
+	soonLimit = 5 * time.Second
+)
 
 func TestFeatures(t *testing.T) {
 	suite := godog.TestSuite{
@@ -59,6 +64,8 @@ func initializeScenario(sc *godog.ScenarioContext) {
 	sc.Step(`^the body is "([^"]*)"$`, s.theBodyIs)
 	sc.Step(`^the body is empty$`, s.theBodyIsEmpty)
 	sc.Step(`^the files are:$`, s.theFilesAre)
+	sc.Step(`^the log has (\d+) call lines?$`, s.theLogHasCallLines)
+	sc.Step(`^the log has (\d+) call lines? for (GET|HEAD|POST) (\S+) with status (\d+)$`, s.theLogHasCallLinesFor)
 }
 
 type service struct {
@@ -172,6 +179,48 @@ func (s *service) theBodyIsEmpty() error {
 		return fmt.Errorf("the body is %q, want it empty", s.answer)
 	}
 	return nil
+}
+
+func (s *service) theLogHasCallLines(want int) error {
+	if got := len(s.callLines()); got != want {
+		return fmt.Errorf("the log has %d call lines, want %d: %s", got, want, s.log.String())
+	}
+	return nil
+}
+
+func (s *service) theLogHasCallLinesFor(want int, method, path string, status int) error {
+	deadline := time.Now().Add(soonLimit)
+	for {
+		got := s.callLinesFor(method, path, status)
+		if got == want {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the log has %d call lines for %s %s with status %d, want %d: %s", got, method, path, status, want, s.log.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (s *service) callLinesFor(method, path string, status int) int {
+	count := 0
+	for _, line := range s.callLines() {
+		if line["method"] == method && line["path"] == path && line["status"] == float64(status) {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *service) callLines() []map[string]any {
+	var lines []map[string]any
+	for line := range strings.SplitSeq(s.log.String(), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "call" {
+			lines = append(lines, entry)
+		}
+	}
+	return lines
 }
 
 func (s *service) serving() bool {

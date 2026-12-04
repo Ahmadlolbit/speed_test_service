@@ -17,3 +17,10 @@ Feature: Files
       | test-300MB.bin  | 314572800  | 300 MB  |
       | test-500MB.bin  | 524288000  | 500 MB  |
       | test-1024MB.bin | 1073741824 | 1024 MB |
+
+  Scenario: A call leaves one log line and /health none
+    Given the service runs
+    When GET /health arrives
+    And GET /api/files arrives as the SDK sends it
+    Then the log has 1 call line for GET /api/files with status 200
+    And the log has 1 call line
