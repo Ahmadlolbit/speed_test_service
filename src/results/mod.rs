@@ -94,10 +94,7 @@ async fn take(
             return unclaimed_answer(unclaimed);
         }
         let result = entry(&results, report, caller, check, &parts.headers, peer.ip());
-        log_result(&results.log, &result);
-        results
-            .metrics
-            .result(result.check.brand.as_deref(), &result.report);
+        keep(&results, &result);
         return StatusCode::NO_CONTENT.into_response();
     };
     let claim = match check.map(Check::claim_result) {
@@ -106,18 +103,15 @@ async fn take(
         Some(Err(unclaimed)) => return unclaimed_answer(unclaimed),
     };
     let result = entry(&results, report, caller, check, &parts.headers, peer.ip());
-    log_result(&results.log, &result);
-    results
-        .metrics
-        .result(result.check.brand.as_deref(), &result.report);
     let writing = tokio::spawn(async move {
         let written = store.insert(&result).await;
-        if let Err(error) = &written {
-            results.log.error(
-                "result not stored",
-                &[("error", Value::from(error.as_str()))],
-            );
-            results.metrics.result_not_stored();
+        match &written {
+            Ok(true) => keep(&results, &result),
+            Ok(false) => {}
+            Err(error) => {
+                log_not_stored(&results.log, &result, error);
+                results.metrics.result_not_stored();
+            }
         }
         if let Some(claim) = claim {
             claim.finish(written.is_ok());
@@ -223,26 +217,40 @@ fn closing(mut response: Response) -> Response {
     response
 }
 
+fn keep(results: &Results, result: &Entry) {
+    log_result(&results.log, result);
+    results
+        .metrics
+        .result(result.check.brand.as_deref(), &result.report);
+}
+
 fn log_result(log: &Log, result: &Entry) {
+    log.info("result", &result_fields(result));
+}
+
+fn log_not_stored(log: &Log, result: &Entry, error: &str) {
+    let mut fields = result_fields(result);
+    fields.push(("error", Value::from(error)));
+    log.error("result not stored", &fields);
+}
+
+fn result_fields(result: &Entry) -> Vec<(&'static str, Value)> {
     let check = &result.check;
-    log.info(
-        "result",
-        &[
-            ("ping_ms", Value::from(result.report.ping_ms)),
-            ("download_mbps", Value::from(result.report.download_mbps)),
-            ("upload_mbps", Value::from(result.report.upload_mbps)),
-            (
-                "test_id",
-                Value::from(check.test_id.map(|test_id| test_id.to_string())),
-            ),
-            ("brand", Value::from(check.brand.clone())),
-            ("subscriber", Value::from(check.subscriber.clone())),
-            ("download_bytes", Value::from(check.download_bytes)),
-            ("upload_bytes", Value::from(check.upload_bytes)),
-            ("ip", Value::from(result.ip.to_string())),
-            ("server", Value::from(result.server.clone())),
-        ],
-    );
+    vec![
+        ("ping_ms", Value::from(result.report.ping_ms)),
+        ("download_mbps", Value::from(result.report.download_mbps)),
+        ("upload_mbps", Value::from(result.report.upload_mbps)),
+        (
+            "test_id",
+            Value::from(check.test_id.map(|test_id| test_id.to_string())),
+        ),
+        ("brand", Value::from(check.brand.clone())),
+        ("subscriber", Value::from(check.subscriber.clone())),
+        ("download_bytes", Value::from(check.download_bytes)),
+        ("upload_bytes", Value::from(check.upload_bytes)),
+        ("ip", Value::from(result.ip.to_string())),
+        ("server", Value::from(result.server.clone())),
+    ]
 }
 
 fn user_agent(headers: &HeaderMap) -> Option<String> {
@@ -396,5 +404,39 @@ mod tests {
         assert_eq!(line["download_bytes"], 10_485_760);
         assert_eq!(line["upload_bytes"], 1_048_576);
         assert_eq!(line["ip"], "2001:db8::7");
+    }
+
+    #[test]
+    fn the_not_stored_line_carries_every_field_of_the_result_and_the_error() {
+        let buffer = Buffer::default();
+        let log = Log::new(buffer.clone());
+        let test_id = Uuid::new_v4();
+        let result = Entry {
+            report: report(),
+            check: CheckDetails {
+                test_id: Some(test_id),
+                brand: Some("brand-b".to_string()),
+                subscriber: Some("000000000".to_string()),
+                download_bytes: Some(4096),
+                upload_bytes: Some(2048),
+                started_at: Some(OffsetDateTime::now_utc()),
+            },
+            ip: "198.51.100.9".parse().unwrap(),
+            user_agent: None,
+            server: "server-a".to_string(),
+        };
+        log_not_stored(&log, &result, "the write took over 3 seconds");
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let line: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(line["msg"], "result not stored");
+        assert_eq!(line["level"], "ERROR");
+        assert_eq!(line["error"], "the write took over 3 seconds");
+        assert_eq!(result_fields(&result).len(), 10);
+        for (key, value) in result_fields(&result) {
+            assert_eq!(line[key], value, "{key}");
+        }
+        assert_eq!(line["test_id"], test_id.to_string());
+        assert_eq!(line["download_bytes"], 4096);
+        assert_eq!(line["ping_ms"], 23.4);
     }
 }

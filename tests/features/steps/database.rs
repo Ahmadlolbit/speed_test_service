@@ -334,6 +334,22 @@ async fn the_stored_row_has(service: &mut Service, #[step] step: &Step) -> Outco
     Ok(())
 }
 
+#[given(regex = r"^the table already holds a row with the test id of the token$")]
+async fn a_row_with_the_test_id_is_there(service: &mut Service) -> Outcome {
+    let test_id = crate::steps::checks::test_id(service)?;
+    let mut connection = database::connect(scenario_url(service)?).await?;
+    sqlx::query(
+        "INSERT INTO speed_test_results (test_id, ping_ms, download_mbps, upload_mbps, ip, server) \
+         VALUES ($1::uuid, 1, 1, 1, '127.0.0.1', 'server-a')",
+    )
+    .bind(test_id)
+    .execute(&mut connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    let _ = connection.close().await;
+    Ok(())
+}
+
 #[then(regex = r"^the stored row has the test id of the token$")]
 async fn the_stored_row_has_the_test_id(service: &mut Service) -> Outcome {
     let want = crate::steps::checks::test_id(service)?;

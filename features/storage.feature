@@ -95,8 +95,9 @@ Feature: Storage
     Then four migrate runs started at the same moment all end with exit code 0
     And the service still starts
 
-  Scenario: A write that fails answers 503 and keeps the log line
-    Given the service has a database of its own
+  Scenario: A write that fails answers 503 and keeps the result in its error line
+    Given the setting SERVER_ID is "server-a"
+    And the service has a database of its own
     And the database is migrated
     And the service has a metrics port
     And the service runs
@@ -105,9 +106,16 @@ Feature: Storage
     Then the answer is 503
     And the error code is "not_stored"
     And the error message is "The result was not stored."
-    And the log has a line "result" at level INFO
-    And the log has a line "result not stored" at level ERROR
+    And the log has no line "result"
+    And the log has a line "result not stored" at level ERROR with:
+      | field         | value          |
+      | ping_ms       | 23.4           |
+      | download_mbps | 48.21          |
+      | upload_mbps   | 11.07          |
+      | test_id       | null           |
+      | server        | "server-a"     |
     And the metrics show "speed_test_results_not_stored_total 1"
+    And the metrics do not mention "speed_test_results_total{"
     And the log does not show the database address or its password
 
   Scenario: A write that hangs gives up after 3 seconds
@@ -213,17 +221,29 @@ Feature: Storage
     Given the service takes tokens signed by the test key
     And the service has a database of its own
     And the database is migrated
+    And the service has a metrics port
     And the service runs
     And the app holds a token of the test key
     And the table speed_test_results is locked for 4 seconds
     When a good result arrives with the same token
     Then the answer is 503
     And the error code is "not_stored"
+    And the log has no line "result"
+    And the log has a line "result not stored" at level ERROR with:
+      | field   | value       |
+      | brand   | "brand-a"   |
+      | ping_ms | 23.4        |
+    And the "result not stored" line carries the test id of the token
     And after 2 seconds the table speed_test_results holds 0 rows
     When a good result arrives with the same token
     Then the answer is 204
     And the table speed_test_results holds 1 row
     And the stored row has the test id of the token
+    And the log has 1 line "result"
+    And the "result" line carries the test id of the token
+    And the metrics show "speed_test_results_total{brand="brand-a"} 1"
+    And the metrics show "speed_test_results_not_stored_total 1"
+    And the metrics show "speed_test_result_ping_ms_count 1"
 
   Scenario: A result sent while another of the same check is still being written answers 503
     Given the service takes tokens signed by the test key
@@ -235,8 +255,29 @@ Feature: Storage
     When a good result arrives with the same token, and another one 1 second later that is answered at once
     Then the first answers 503 and the second 503
     And the table speed_test_results holds 0 rows
-    And the log has 1 line "result"
+    And the log has no line "result"
+    And the log has 1 line "result not stored"
     And after 2 seconds the table speed_test_results holds 0 rows
     When a good result arrives with the same token
     Then the answer is 204
     And the table speed_test_results holds 1 row
+    And the log has 1 line "result"
+
+  Scenario: A result whose row is already there is kept without a line or a count
+    Given the service takes tokens signed by the test key
+    And the service has a database of its own
+    And the database is migrated
+    And the service has a metrics port
+    And the service runs
+    And the app holds a token of the test key
+    And the table already holds a row with the test id of the token
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the table speed_test_results holds 1 row
+    And the log has no line "result"
+    And the log has no line "result not stored"
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the log has no line "result"
+    And the metrics do not mention "speed_test_results_total{"
+    And the metrics show "speed_test_results_not_stored_total 0"

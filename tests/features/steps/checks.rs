@@ -338,7 +338,7 @@ fn the_log_has_lines(service: &mut Service, want: usize, msg: String) -> Outcome
     }
 }
 
-#[then(regex = r#"^the "(\w+)" line carries the test id of the token$"#)]
+#[then(regex = r#"^the "(.*)" line carries the test id of the token$"#)]
 fn the_line_carries_the_test_id(service: &mut Service, msg: String) -> Outcome {
     let test_id = test_id(service)?;
     let lines = service.log.lines();
