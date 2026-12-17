@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:19.0-alpine3.24
+    environment:
+      POSTGRES_USER: speed_test
+      POSTGRES_PASSWORD: local-only-password
+      POSTGRES_DB: speed_test
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "speed_test", "-d", "speed_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    image: speed_test_service
+    pull_policy: never
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://speed_test:local-only-password@db:5432/speed_test
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    image: speed_test_service
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://speed_test:local-only-password@db:5432/speed_test
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+volumes:
+  db:
