@@ -3,6 +3,7 @@ mod calls;
 mod connections;
 mod download;
 mod files;
+mod info;
 mod login;
 pub mod sdk;
 mod service;

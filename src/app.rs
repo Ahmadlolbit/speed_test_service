@@ -13,6 +13,7 @@ use crate::answer;
 use crate::call;
 use crate::config::{Config, Vars};
 use crate::health;
+use crate::info;
 use crate::log::Log;
 use crate::measuring;
 use crate::server;
@@ -74,12 +75,13 @@ fn router(context: &Context) -> Router {
         }
         open = open.merge(called(context, route));
     }
-    let protected = Router::new().merge(measuring::routes(context)).route_layer(
-        axum::middleware::from_fn_with_state(
+    let protected = Router::new()
+        .merge(measuring::routes(context))
+        .merge(info::routes(context))
+        .route_layer(axum::middleware::from_fn_with_state(
             Access::from_context(context, dev.as_ref()),
             access::guard,
-        ),
-    );
+        ));
     open.merge(called(context, protected))
         .fallback(answer::not_found)
 }
