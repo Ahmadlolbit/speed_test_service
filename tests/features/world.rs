@@ -30,6 +30,7 @@ pub struct Service {
     pub answer: Option<Answer>,
     pub connection: Option<Connection>,
     pub held_port: Option<StdListener>,
+    pub download: Option<JoinHandle<Result<u64, String>>>,
     running: Option<Running>,
 }
 
@@ -76,6 +77,7 @@ impl Service {
             answer: None,
             connection: None,
             held_port: None,
+            download: None,
             running: None,
         }
     }

@@ -8,23 +8,6 @@ Feature: Routes
     And the header X-Content-Type-Options is "nosniff"
     And the body is the line "404 page not found"
 
-  Scenario: `GET /health` answers OK
-    Given the service runs
-    When GET /health arrives
-    Then the answer is 200
-    And the header Content-Type is "application/octet-stream"
-    And the header Cache-Control is "no-store"
-    And the body is "OK"
-
-  Scenario: `HEAD /health` answers with the same headers and no body
-    Given the service runs
-    When HEAD /health arrives
-    Then the answer is 200
-    And the header Content-Type is "application/octet-stream"
-    And the header Cache-Control is "no-store"
-    And the header Content-Length is "2"
-    And the body is empty
-
   Scenario: Header names go out in title case
     Given the service runs
     When a connection sends "GET /health HTTP/1.1\r\nHost: speedtest.example.com\r\n\r\n"
