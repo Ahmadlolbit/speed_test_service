@@ -36,6 +36,7 @@ pub struct Service {
     pub download: Option<JoinHandle<Result<u64, String>>>,
     pub turn: Option<Turn>,
     pub sdk_answers: Vec<crate::steps::sdk::SdkAnswer>,
+    pub token: Option<String>,
     running: Option<Running>,
 }
 
@@ -92,6 +93,7 @@ impl Service {
             download: None,
             turn: None,
             sdk_answers: Vec::new(),
+            token: None,
             running: None,
         }
     }

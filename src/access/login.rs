@@ -34,6 +34,10 @@ pub fn credentials(authorization: &HeaderValue) -> Option<(String, String)> {
     Some((username.to_string(), password.to_string()))
 }
 
+pub fn is_basic(authorization: &HeaderValue) -> bool {
+    basic_part(authorization).is_some()
+}
+
 fn basic_part(authorization: &HeaderValue) -> Option<&str> {
     let authorization = authorization.to_str().ok()?;
     let prefix = authorization.get(..6)?;
