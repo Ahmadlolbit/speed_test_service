@@ -9,6 +9,7 @@ use reqwest::header::HeaderMap;
 use serde_json::Value;
 use speed_test_service::app;
 use speed_test_service::log::Log;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -27,6 +28,7 @@ pub struct Service {
     pub exit_code: Option<u8>,
     pub stopped_in: Option<Duration>,
     pub answer: Option<Answer>,
+    pub connection: Option<Connection>,
     pub held_port: Option<StdListener>,
     running: Option<Running>,
 }
@@ -47,6 +49,20 @@ pub struct Answer {
 #[derive(Clone, Debug, Default)]
 pub struct Captured(Arc<Mutex<Vec<u8>>>);
 
+#[derive(Debug)]
+pub struct Connection {
+    stream: TcpStream,
+    buffer: Vec<u8>,
+    pub last: Option<RawAnswer>,
+}
+
+#[derive(Debug)]
+pub struct RawAnswer {
+    pub status: u16,
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
 impl Service {
     fn new() -> Service {
         let addr = free_addr();
@@ -58,6 +74,7 @@ impl Service {
             exit_code: None,
             stopped_in: None,
             answer: None,
+            connection: None,
             held_port: None,
             running: None,
         }
@@ -217,6 +234,24 @@ impl Service {
             .ok_or_else(|| "no answer has arrived".to_string())
     }
 
+    pub async fn connect(&mut self) -> Outcome {
+        let stream = TcpStream::connect(self.addr)
+            .await
+            .map_err(|error| format!("cannot connect to {}: {error}", self.addr))?;
+        self.connection = Some(Connection {
+            stream,
+            buffer: Vec::new(),
+            last: None,
+        });
+        Ok(())
+    }
+
+    pub fn connection(&mut self) -> Result<&mut Connection, String> {
+        self.connection
+            .as_mut()
+            .ok_or_else(|| "no connection is open".to_string())
+    }
+
     pub fn hold_port(&mut self) -> Outcome {
         let listener = StdListener::bind(self.addr).map_err(|error| error.to_string())?;
         self.held_port = Some(listener);
@@ -250,6 +285,86 @@ impl Write for Captured {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+pub enum Read {
+    Bytes,
+    Closed,
+    TimedOut,
+}
+
+impl Connection {
+    pub async fn send(&mut self, bytes: &[u8]) -> Outcome {
+        self.stream
+            .write_all(bytes)
+            .await
+            .map_err(|error| format!("cannot send: {error}"))
+    }
+
+    pub async fn read_some(&mut self, limit: Duration) -> Read {
+        let mut chunk = [0u8; 16384];
+        match tokio::time::timeout(limit, self.stream.read(&mut chunk)).await {
+            Err(_) => Read::TimedOut,
+            Ok(Ok(0)) | Ok(Err(_)) => Read::Closed,
+            Ok(Ok(count)) => {
+                self.buffer.extend_from_slice(&chunk[..count]);
+                Read::Bytes
+            }
+        }
+    }
+
+    pub async fn read_answer(&mut self) -> Outcome {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            if let Some(end) = find(&self.buffer, b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&self.buffer[..end]).into_owned();
+                let total = end + 4 + content_length(&head);
+                while self.buffer.len() < total {
+                    match self
+                        .read_some(deadline.saturating_duration_since(Instant::now()))
+                        .await
+                    {
+                        Read::Bytes => {}
+                        Read::Closed => {
+                            return Err("the connection closed inside the body".to_string());
+                        }
+                        Read::TimedOut => return Err("the body did not arrive".to_string()),
+                    }
+                }
+                let body = self.buffer[end + 4..total].to_vec();
+                self.buffer.drain(..total);
+                let status = head
+                    .split(' ')
+                    .nth(1)
+                    .and_then(|status| status.parse().ok())
+                    .ok_or_else(|| format!("the answer has no status: {head}"))?;
+                self.last = Some(RawAnswer { status, head, body });
+                return Ok(());
+            }
+            match self
+                .read_some(deadline.saturating_duration_since(Instant::now()))
+                .await
+            {
+                Read::Bytes => {}
+                Read::Closed => return Err("the connection closed before an answer".to_string()),
+                Read::TimedOut => return Err("no answer arrived".to_string()),
+            }
+        }
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn content_length(head: &str) -> usize {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 fn free_addr() -> SocketAddr {

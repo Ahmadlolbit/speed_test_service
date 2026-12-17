@@ -1,0 +1,63 @@
+use cucumber::{then, when};
+
+use crate::world::{Outcome, Service};
+
+#[when(regex = r#"^a connection sends "(.*)"$"#)]
+async fn a_connection_sends(service: &mut Service, text: String) -> Outcome {
+    service.connect().await?;
+    service.connection()?.send(unescape(&text).as_bytes()).await
+}
+
+#[when(regex = r#"^the connection sends "(.*)"$"#)]
+async fn the_connection_sends(service: &mut Service, text: String) -> Outcome {
+    service.connection()?.send(unescape(&text).as_bytes()).await
+}
+
+#[then(regex = r"^the connection gets an answer with status (\d+)$")]
+async fn the_connection_gets_an_answer(service: &mut Service, status: u16) -> Outcome {
+    let connection = service.connection()?;
+    connection.read_answer().await?;
+    match &connection.last {
+        Some(answer) if answer.status == status => Ok(()),
+        Some(answer) => Err(format!(
+            "the answer is {}, want {status}: {}",
+            answer.status, answer.head
+        )),
+        None => Err("no answer arrived".to_string()),
+    }
+}
+
+#[then(regex = r#"^the answer on the connection has the line "(.*)"$"#)]
+fn the_answer_on_the_connection_has_the_line(service: &mut Service, line: String) -> Outcome {
+    let answer = service
+        .connection()?
+        .last
+        .as_ref()
+        .ok_or_else(|| "no answer arrived on the connection".to_string())?;
+    if answer.head.lines().any(|got| got == line) {
+        Ok(())
+    } else {
+        Err(format!("the answer has no line {line:?}: {}", answer.head))
+    }
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("\\r", "\r").replace("\\n", "\n")
+}
+
+#[then(regex = r#"^the body on the connection is "(.*)"$"#)]
+fn the_body_on_the_connection_is(service: &mut Service, body: String) -> Outcome {
+    let answer = service
+        .connection()?
+        .last
+        .as_ref()
+        .ok_or_else(|| "no answer arrived on the connection".to_string())?;
+    if answer.body == body.as_bytes() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the body is {:?}, want {body:?}",
+            String::from_utf8_lossy(&answer.body)
+        ))
+    }
+}

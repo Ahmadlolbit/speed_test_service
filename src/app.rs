@@ -1,10 +1,14 @@
 use std::future::Future;
 
 use axum::Router;
+use axum::extract::Request;
+use hyper::body::Incoming;
 use serde_json::Value;
+use tower::ServiceExt;
 
 use crate::answer;
 use crate::config::{Config, Vars};
+use crate::health;
 use crate::log::Log;
 use crate::server;
 
@@ -30,12 +34,20 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
         "starting http server",
         &[("addr", Value::from(config.http_addr.to_string()))],
     );
-    server::serve(listener, router(), stop, log).await;
+    server::serve(
+        listener,
+        ServiceExt::<Request<Incoming>>::map_response(router(), answer::finish),
+        stop,
+        log,
+    )
+    .await;
     log.info("http server stopped", &[]);
 
     Ok(())
 }
 
 fn router() -> Router {
-    Router::new().fallback(answer::not_found)
+    Router::new()
+        .merge(health::routes())
+        .fallback(answer::not_found)
 }
