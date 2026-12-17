@@ -1,6 +1,41 @@
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    error: ErrorDetail<'a>,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail<'a> {
+    code: &'a str,
+    message: &'a str,
+}
+
+pub fn json(status: StatusCode, body: &impl Serialize) -> Response {
+    let Ok(mut bytes) = serde_json::to_vec(body) else {
+        return plain_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+    };
+    bytes.push(b'\n');
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+pub fn error(status: StatusCode, code: &str, message: &str) -> Response {
+    json(
+        status,
+        &ErrorBody {
+            error: ErrorDetail { code, message },
+        },
+    )
+}
 
 pub async fn not_found(method: Method, uri: Uri) -> Response {
     let path = uri.path();
@@ -106,6 +141,29 @@ mod tests {
     async fn body(response: Response) -> String {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn json_is_compact_with_a_newline_at_the_end() {
+        let response = json(StatusCode::OK, &serde_json::json!({"a": [1, 2]}));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(body(response).await, "{\"a\":[1,2]}\n");
+    }
+
+    #[tokio::test]
+    async fn an_error_has_the_shape_go_writes() {
+        let response = error(
+            StatusCode::NOT_FOUND,
+            "unknown_file",
+            "No test file has this name.",
+        );
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            body(response).await,
+            "{\"error\":{\"code\":\"unknown_file\",\"message\":\"No test file has this name.\"}}\n"
+        );
     }
 
     #[tokio::test]
