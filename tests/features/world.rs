@@ -351,6 +351,36 @@ impl Connection {
             }
         }
     }
+
+    pub async fn closed_within(&mut self, limit: Duration) -> Outcome {
+        let deadline = Instant::now() + limit;
+        loop {
+            match self
+                .read_some(deadline.saturating_duration_since(Instant::now()))
+                .await
+            {
+                Read::Closed => return Ok(()),
+                Read::Bytes => {}
+                Read::TimedOut => {
+                    return Err(format!("the connection is still open after {limit:?}"));
+                }
+            }
+        }
+    }
+
+    pub async fn open_after(&mut self, wait: Duration) -> Outcome {
+        let deadline = Instant::now() + wait;
+        loop {
+            match self
+                .read_some(deadline.saturating_duration_since(Instant::now()))
+                .await
+            {
+                Read::Closed => return Err(format!("the connection closed before {wait:?}")),
+                Read::Bytes => {}
+                Read::TimedOut => return Ok(()),
+            }
+        }
+    }
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

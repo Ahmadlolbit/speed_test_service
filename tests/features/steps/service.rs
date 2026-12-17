@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use cucumber::{given, then, when};
 
 use crate::world::{Outcome, Service};
@@ -126,5 +128,16 @@ fn the_log_has_a_line_at_level(service: &mut Service, msg: String, level: String
             "the log has no line {msg:?} at level {level}: {}",
             service.log.text()
         ))
+    }
+}
+
+#[then(regex = r"^it stopped within (\d+(?:\.\d+)?) seconds?$")]
+fn it_stopped_within(service: &mut Service, seconds: f64) -> Outcome {
+    match service.stopped_in {
+        Some(took) if took <= Duration::from_secs_f64(seconds) => Ok(()),
+        Some(took) => Err(format!(
+            "the stop took {took:?}, want at most {seconds} seconds"
+        )),
+        None => Err("the service was not told to stop".to_string()),
     }
 }

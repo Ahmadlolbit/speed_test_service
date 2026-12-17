@@ -37,6 +37,7 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
     server::serve(
         listener,
         ServiceExt::<Request<Incoming>>::map_response(router(), answer::finish),
+        server::Timeouts::from_config(&config),
         stop,
         log,
     )

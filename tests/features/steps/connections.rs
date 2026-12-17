@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use cucumber::{then, when};
+use tokio::net::TcpStream;
 
 use crate::world::{Outcome, Service};
 
@@ -59,5 +62,29 @@ fn the_body_on_the_connection_is(service: &mut Service, body: String) -> Outcome
             "the body is {:?}, want {body:?}",
             String::from_utf8_lossy(&answer.body)
         ))
+    }
+}
+
+#[then(regex = r"^the connection is closed within (\d+(?:\.\d+)?) seconds?$")]
+async fn the_connection_is_closed_within(service: &mut Service, seconds: f64) -> Outcome {
+    service
+        .connection()?
+        .closed_within(Duration::from_secs_f64(seconds))
+        .await
+}
+
+#[then(regex = r"^the connection is still open after (\d+(?:\.\d+)?) seconds?$")]
+async fn the_connection_is_still_open_after(service: &mut Service, seconds: f64) -> Outcome {
+    service
+        .connection()?
+        .open_after(Duration::from_secs_f64(seconds))
+        .await
+}
+
+#[then(regex = r"^a new connection is refused$")]
+async fn a_new_connection_is_refused(service: &mut Service) -> Outcome {
+    match TcpStream::connect(service.addr).await {
+        Ok(_) => Err(format!("a connection to {} was taken", service.addr)),
+        Err(_) => Ok(()),
     }
 }
