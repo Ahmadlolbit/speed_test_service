@@ -201,6 +201,7 @@ mod tests {
         Context {
             config: Arc::new(Config::load(&vars).unwrap()),
             log: Log::new(std::io::sink()),
+            store: None,
         }
     }
 

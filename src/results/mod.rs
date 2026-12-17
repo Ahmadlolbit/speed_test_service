@@ -1,4 +1,5 @@
 pub mod report;
+pub mod store;
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::log::Log;
 use crate::server::Peer;
 
 use self::report::{MAX_BODY_BYTES, Report};
+use self::store::Store;
 
 const USER_AGENT_MAX_CHARS: usize = 255;
 const BODY_TIME_LIMIT: Duration = Duration::from_secs(10);
@@ -50,6 +52,7 @@ pub struct Entry {
 struct Results {
     config: Arc<Config>,
     log: Log,
+    store: Option<Store>,
 }
 
 pub fn routes(context: &Context) -> Router {
@@ -58,6 +61,7 @@ pub fn routes(context: &Context) -> Router {
         .with_state(Results {
             config: context.config.clone(),
             log: context.log.clone(),
+            store: context.store.clone(),
         })
 }
 
@@ -89,6 +93,18 @@ async fn take(
         server: results.config.server_id.clone(),
     };
     log_result(&results.log, &result);
+    if let Some(store) = &results.store
+        && let Err(error) = store.insert(&result).await
+    {
+        results
+            .log
+            .error("result not stored", &[("error", Value::from(error))]);
+        return answer::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "not_stored",
+            "The result was not stored.",
+        );
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 

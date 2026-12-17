@@ -111,3 +111,39 @@ Feature: Results
     When GET /api/results arrives
     Then the answer is 405
     And the header Allow is "POST"
+
+  Scenario: Without DATABASE_URL the service starts and stores nothing
+    Given the service runs
+    Then the log has a line "results are not stored: DATABASE_URL is not set" at level INFO
+    When POST /api/results arrives with the body:
+      """
+      {"ping_ms":1,"download_mbps":2,"upload_mbps":3}
+      """
+    Then the answer is 204
+
+  Scenario: The start stops when the database cannot be reached
+    Given DATABASE_URL points at a closed port with the password "made-up-secret"
+    When the service starts
+    Then it stops
+    And it ends with exit code 1
+    And the log has a line "exiting" at level ERROR
+    And the log says "the database cannot be reached"
+    And the log does not show the database address or its password
+
+  Scenario: migrate gives up on a database that never answers
+    When migrate runs against an address that never answers
+    Then it ends with exit code 1
+    And it took from 9 to 13 seconds
+    And the log says "gave up after 10 seconds"
+
+  Scenario: migrate needs DATABASE_URL
+    When migrate runs
+    Then it ends with exit code 1
+    And the log says "DATABASE_URL: must be set to migrate"
+
+  Scenario: migrate stops when the database cannot be reached
+    Given DATABASE_URL points at a closed port with the password "made-up-secret"
+    When migrate runs
+    Then it ends with exit code 1
+    And the log says "the database cannot be reached"
+    And the log does not show the database address or its password

@@ -132,6 +132,7 @@ mod tests {
         let context = Context {
             config: Arc::new(Config::load(&vars).unwrap()),
             log: Log::new(std::io::sink()),
+            store: None,
         };
         DevTokens::from_context(&context).unwrap()
     }

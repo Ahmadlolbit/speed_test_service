@@ -163,6 +163,21 @@ impl Config {
     }
 }
 
+impl Config {
+    pub fn load_database_url(vars: &Vars) -> Result<Option<Secret>, Invalid> {
+        let mut loader = Loader {
+            vars,
+            problems: Vec::new(),
+        };
+        let url = loader.read("DATABASE_URL", None, |raw| database_url(raw).map(Some));
+        if loader.problems.is_empty() {
+            Ok(url)
+        } else {
+            Err(Invalid(loader.problems))
+        }
+    }
+}
+
 impl ListenAddr {
     pub fn any(port: u16) -> ListenAddr {
         ListenAddr {
@@ -1212,6 +1227,26 @@ mod tests {
         assert_eq!(
             reason,
             "DATABASE_URL: must start with postgres:// or postgresql://"
+        );
+    }
+
+    #[test]
+    fn the_database_url_is_read_alone_for_migrate() {
+        let url = Config::load_database_url(&vars(&[
+            ("DATABASE_URL", "postgres://db/speed"),
+            ("HTTP_ADDR", "bad"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            url.map(|url| url.expose().to_string()),
+            Some("postgres://db/speed".to_string())
+        );
+        assert_eq!(Config::load_database_url(&vars(&[])), Ok(None));
+        assert_eq!(
+            Config::load_database_url(&vars(&[("DATABASE_URL", "mysql://db")])),
+            Err(Invalid(vec![
+                "DATABASE_URL: must start with postgres:// or postgresql://".to_string()
+            ]))
         );
     }
 

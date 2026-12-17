@@ -1,0 +1,121 @@
+@database @serial
+Feature: Storage
+
+  Scenario: migrate makes the table and can run again
+    Given the service has a database of its own
+    When migrate runs
+    Then it ends with exit code 0
+    And the log has a line "migrated" at level INFO with:
+      | field   | value                |
+      | table   | "speed_test_results" |
+      | version | 1                    |
+    When migrate runs
+    Then it ends with exit code 0
+    And the table speed_test_results holds 0 rows
+    And the log does not show the database address or its password
+
+  Scenario: A result is stored with what the server saw
+    Given the setting SERVER_ID is "server-a"
+    And the service has a database of its own
+    And the database is migrated
+    And the service runs
+    When a good result arrives
+    Then the answer is 204
+    And the log has a line "result" at level INFO
+    And the stored row has:
+      | field          | value              |
+      | ping_ms        | 23.4               |
+      | download_mbps  | 48.21              |
+      | upload_mbps    | 11.07              |
+      | ip             | "127.0.0.1"        |
+      | user_agent     | "SpeedTestApp/2.1" |
+      | server         | "server-a"         |
+      | test_id        | null               |
+      | brand          | null               |
+      | subscriber     | null               |
+      | download_bytes | null               |
+      | upload_bytes   | null               |
+      | started_at     | null               |
+      | created_at     | set                |
+    And the log does not show the database address or its password
+
+  Scenario: Results without a test id are all kept
+    Given the service has a database of its own
+    And the database is migrated
+    And the service runs
+    When a good result arrives
+    And a good result arrives
+    Then the answer is 204
+    And the table speed_test_results holds 2 rows
+
+  Scenario: A second result for the same test id is dropped by the database
+    Given the service has a database of its own
+    And the database is migrated
+    When two results with the test id "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f" are stored
+    Then the table speed_test_results holds 1 row
+
+  Scenario: The start stops when the table is not made
+    Given the service has a database of its own
+    When the service starts
+    Then it stops
+    And it ends with exit code 1
+    And the log has a line "exiting" at level ERROR
+    And the log says "the table speed_test_results is not made: run migrate"
+    And the log does not show the database address or its password
+
+  Scenario: The start stops when the table is not at the newest version
+    Given the service has a database of its own
+    And the database is migrated
+    And the database runs DELETE FROM _sqlx_migrations
+    When the service starts
+    Then it stops
+    And it ends with exit code 1
+    And the log says "the table speed_test_results is not at the newest version 1: run migrate"
+
+  Scenario: The start stops when the table was dropped by hand
+    Given the service has a database of its own
+    And the database is migrated
+    And the database runs DROP TABLE speed_test_results
+    When the service starts
+    Then it stops
+    And it ends with exit code 1
+    And the log says "the table speed_test_results is missing"
+
+  Scenario: An older migrate leaves a database that a newer one migrated
+    Given the service has a database of its own
+    And the database is migrated
+    And the database runs INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES (99, 'newer', true, '\x00', 0)
+    When migrate runs
+    Then it ends with exit code 0
+    And the table speed_test_results holds 0 rows
+    And the service still starts
+
+  Scenario: Four migrate runs at the same moment wait for each other
+    Given the service has a database of its own
+    Then four migrate runs started at the same moment all end with exit code 0
+    And the service still starts
+
+  Scenario: A write that fails answers 503 and keeps the log line
+    Given the service has a database of its own
+    And the database is migrated
+    And the service runs
+    And the database runs DROP TABLE speed_test_results
+    When a good result arrives
+    Then the answer is 503
+    And the error code is "not_stored"
+    And the error message is "The result was not stored."
+    And the log has a line "result" at level INFO
+    And the log has a line "result not stored" at level ERROR
+    And the log does not show the database address or its password
+
+  Scenario: A write that hangs gives up after 3 seconds
+    Given the service has a database of its own
+    And the database is migrated
+    And the service runs
+    And the table speed_test_results is locked for 6 seconds
+    When a good result arrives and is answered after 3 to 5 seconds
+    Then the answer is 503
+    And the error code is "not_stored"
+    And the log has a line "result not stored" at level ERROR
+    And the log says "gave up after 3 seconds"
+    And after 5 seconds the table speed_test_results holds 0 rows

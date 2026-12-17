@@ -17,12 +17,14 @@ use crate::info;
 use crate::log::Log;
 use crate::measuring;
 use crate::results;
+use crate::results::store::{self, Store};
 use crate::server;
 
 #[derive(Clone, Debug)]
 pub struct Context {
     pub config: Arc<Config>,
     pub log: Log,
+    pub store: Option<Store>,
 }
 
 pub async fn run(vars: Vars, log: Log, stop: impl Future<Output = ()> + Send) -> u8 {
@@ -38,9 +40,17 @@ pub async fn run(vars: Vars, log: Log, stop: impl Future<Output = ()> + Send) ->
 async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> Result<(), String> {
     let config = Config::load(&vars).map_err(|invalid| format!("load config: {invalid}"))?;
     log.configure(config.log_level, config.log_format);
+    let store = match &config.database_url {
+        Some(url) => Some(Store::open(url).await?),
+        None => {
+            log.info("results are not stored: DATABASE_URL is not set", &[]);
+            None
+        }
+    };
     let context = Context {
         config: Arc::new(config),
         log: log.clone(),
+        store,
     };
     let addr = &context.config.http_addr;
     let service = ServiceExt::<Request<Incoming>>::map_response(router(&context), answer::finish);
@@ -62,8 +72,47 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
     )
     .await;
     log.info("http server stopped", &[]);
+    if let Some(store) = &context.store {
+        store.close().await;
+    }
 
     Ok(())
+}
+
+pub async fn migrate(vars: Vars, log: Log) -> u8 {
+    let url = match Config::load_database_url(&vars) {
+        Ok(Some(url)) => url,
+        Ok(None) => {
+            log.error(
+                "exiting",
+                &[("error", Value::from("DATABASE_URL: must be set to migrate"))],
+            );
+            return 1;
+        }
+        Err(invalid) => {
+            log.error(
+                "exiting",
+                &[("error", Value::from(format!("load config: {invalid}")))],
+            );
+            return 1;
+        }
+    };
+    match store::migrate(&url).await {
+        Ok(version) => {
+            log.info(
+                "migrated",
+                &[
+                    ("table", Value::from(store::TABLE)),
+                    ("version", Value::from(version)),
+                ],
+            );
+            0
+        }
+        Err(error) => {
+            log.error("exiting", &[("error", Value::from(error))]);
+            1
+        }
+    }
 }
 
 fn router(context: &Context) -> Router {

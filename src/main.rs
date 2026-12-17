@@ -9,7 +9,15 @@ use speed_test_service::{app, config};
 async fn main() -> ExitCode {
     let vars = config::vars_from_os(std::env::vars_os());
     let log = Log::new(std::io::stdout());
-    ExitCode::from(app::run(vars, log, stop_signal()).await)
+    let code = match std::env::args().nth(1).as_deref() {
+        None => app::run(vars, log, stop_signal()).await,
+        Some("migrate") => app::migrate(vars, log).await,
+        Some(command) => {
+            eprintln!("unknown command: {command}");
+            2
+        }
+    };
+    ExitCode::from(code)
 }
 
 async fn stop_signal() {
