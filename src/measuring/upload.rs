@@ -1,0 +1,168 @@
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use axum::routing::post;
+use http_body_util::BodyExt;
+
+use crate::answer;
+use crate::call::Call;
+
+const MEBIBYTE: u64 = 1_048_576;
+
+#[derive(Clone, Copy)]
+struct Limit(u64);
+
+pub fn routes(upload_max_bytes: u64) -> Router {
+    Router::new()
+        .route("/upload", post(upload))
+        .with_state(Limit(upload_max_bytes))
+}
+
+async fn upload(State(Limit(limit)): State<Limit>, request: Request) -> Response {
+    let call = request.extensions().get::<Call>().cloned();
+    let declared = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok())
+        .and_then(|length| length.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > limit) {
+        return too_large(limit);
+    }
+
+    let mut body = request.into_body();
+    let mut received: u64 = 0;
+    loop {
+        match body.frame().await {
+            None => return empty(StatusCode::NO_CONTENT),
+            Some(Err(_)) => return empty(StatusCode::BAD_REQUEST),
+            Some(Ok(frame)) => {
+                let Some(data) = frame.data_ref() else {
+                    continue;
+                };
+                let length = data.len() as u64;
+                received = received.saturating_add(length);
+                if let Some(call) = &call {
+                    call.count(length);
+                }
+                if received > limit {
+                    return too_large(limit);
+                }
+            }
+        }
+    }
+}
+
+fn empty(status: StatusCode) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = status;
+    response
+}
+
+fn too_large(limit: u64) -> Response {
+    let size = if limit.is_multiple_of(MEBIBYTE) {
+        format!("{} MiB", limit / MEBIBYTE)
+    } else {
+        format!("{limit} bytes")
+    };
+    let mut response = answer::error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "too_large",
+        &format!("The body is over {size}."),
+    );
+    close(&mut response);
+    response
+}
+
+pub fn close(response: &mut Response) {
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    async fn send(limit: u64, request: Request) -> (StatusCode, Option<String>, String) {
+        let response = routes(limit).oneshot(request).await.unwrap();
+        let status = response.status();
+        let connection = response
+            .headers()
+            .get(header::CONNECTION)
+            .map(|value| value.to_str().unwrap().to_string());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            connection,
+            String::from_utf8(body.to_vec()).unwrap(),
+        )
+    }
+
+    fn post_body(body: Body) -> Request {
+        Request::post("/upload").body(body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_body_inside_the_limit_is_read_and_dropped() {
+        let (status, connection, body) =
+            send(16, post_body(Body::from(Bytes::from_static(&[7; 16])))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(connection, None);
+        assert_eq!(body, "");
+    }
+
+    #[tokio::test]
+    async fn a_declared_length_over_the_limit_is_refused_before_reading() {
+        let request = Request::post("/upload")
+            .header(header::CONTENT_LENGTH, "17")
+            .body(Body::empty())
+            .unwrap();
+        let (status, connection, body) = send(16, request).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(connection.as_deref(), Some("close"));
+        assert_eq!(
+            body,
+            "{\"error\":{\"code\":\"too_large\",\"message\":\"The body is over 16 bytes.\"}}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_grows_past_the_limit_is_refused() {
+        let chunks = futures_util::stream::iter([
+            Ok::<_, std::io::Error>(Bytes::from_static(&[1; 10])),
+            Ok(Bytes::from_static(&[1; 10])),
+        ]);
+        let (status, connection, _) = send(16, post_body(Body::from_stream(chunks))).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(connection.as_deref(), Some("close"));
+    }
+
+    #[tokio::test]
+    async fn a_body_that_breaks_is_400() {
+        let chunks = futures_util::stream::iter([
+            Ok(Bytes::from_static(&[1; 10])),
+            Err(std::io::Error::other("cut")),
+        ]);
+        let (status, _, body) = send(16, post_body(Body::from_stream(chunks))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, "");
+    }
+
+    #[tokio::test]
+    async fn the_message_names_a_whole_limit_in_mib() {
+        let request = Request::post("/upload")
+            .header(header::CONTENT_LENGTH, "16777217")
+            .body(Body::empty())
+            .unwrap();
+        let (_, _, body) = send(16 * MEBIBYTE, request).await;
+        assert_eq!(
+            body,
+            "{\"error\":{\"code\":\"too_large\",\"message\":\"The body is over 16 MiB.\"}}\n"
+        );
+    }
+}

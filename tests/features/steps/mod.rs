@@ -5,3 +5,4 @@ mod download;
 mod files;
 mod sdk;
 mod service;
+mod upload;

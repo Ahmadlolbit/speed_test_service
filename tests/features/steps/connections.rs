@@ -65,6 +65,11 @@ fn the_body_on_the_connection_is(service: &mut Service, body: String) -> Outcome
     }
 }
 
+#[then(regex = r#"^the body on the connection is the line "(.*)"$"#)]
+fn the_body_on_the_connection_is_the_line(service: &mut Service, line: String) -> Outcome {
+    the_body_on_the_connection_is(service, format!("{line}\n"))
+}
+
 #[then(regex = r"^the connection is closed within (\d+(?:\.\d+)?) seconds?$")]
 async fn the_connection_is_closed_within(service: &mut Service, seconds: f64) -> Outcome {
     service
