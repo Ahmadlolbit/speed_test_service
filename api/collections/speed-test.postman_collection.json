@@ -905,6 +905,11 @@
                   "key": "Content-Range",
                   "value": "bytes */1048576",
                   "type": "text"
+                },
+                {
+                  "key": "Cache-Control",
+                  "value": "no-store",
+                  "type": "text"
                 }
               ],
               "cookie": [],
