@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Speed Test API",
-    "description": "# Speed Test API\n\nThe calls an app sends to measure ping, download and upload against this service, and the two around them: GET /api/info before the check and POST /api/results after it. On dev servers an eighth call, POST /api/dev/token, hands out the token.\n\nRoutes at the root of the service's one port (HTTP_ADDR, :8080 by default), built in src/app.rs. HTTP/1.1 only. Nothing is stored but the results: the files are fixed names and sizes over random bytes, and an upload is read and dropped.\n\n## Auth\n\nA Bearer token, on everything but /health and the dev route. The app gets one token per check from its backend, or on a dev server from POST /api/dev/token. A token is a JWT with alg EdDSA, signed by a key of TOKEN_PUBLIC_KEYS (or the dev route's own key), with aud TOKEN_AUDIENCE, an iss in TOKEN_ISSUERS when set, a jti and an exp; it is valid 5 minutes. The collection root sends {{token}}; the Get a token request saves it there.\n\nThe shared login, HTTP Basic with BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD, is the second way in: with it set, either one lets a call in. To use it, set a request's auth to Basic with {{username}} and {{password}}.\n\n| Service has set | Who gets in | 401 carries |\n| --- | --- | --- |\n| Nothing | Everyone; an Authorization header is ignored | - |\n| TOKEN_PUBLIC_KEYS or DEV_TOKEN_URL | A valid Bearer token | WWW-Authenticate: Bearer |\n| BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD | The right Basic login | WWW-Authenticate: Basic realm=\"Speed Test\" |\n| Both | Either | Both lines |\n\n/health answers 200 with or without credentials, right or wrong, and an unknown path answers 404 without them.\n\n## Errors\n\nEvery error the service writes is { \"error\": { \"code\", \"message\" } } with Content-Type: application/json:\n\n| status | code | when |\n| ------ | ---- | ---- |\n| 401 | unauthenticated | No token or login, or a wrong or expired one. |\n| 404 | unknown_file | No test file has this name. |\n| 408 | stalled | An upload sent no byte for STALL_TIMEOUT_SECONDS. |\n| 413 | too_large | An upload over UPLOAD_MAX_BYTES, or a result over 4 KiB. |\n| 416 | invalid_range | The Range is not one range inside the file. |\n| 422 | invalid_result | A result with a number missing, of the wrong type or out of range. |\n| 503 | server_full | MAX_TRANSFERS transfers run already; Retry-After: 1. |\n| 503 | not_stored | The database did not take the result. |\n\nAn unknown path (404) and a wrong method (405) are answered by the router as plain text. The app acts on the status of an error answer, never on its body.\n\n## What to set\n\nbaseUrl is http://localhost:8080, a service on your own machine (make up with DEV_TOKEN_URL=http://localhost:8080 in .env gives one with the dev route on). Send Get a token first; it fills {{token}}. For a server whose token comes from the app's backend, paste that token into the token variable. username and password are committed empty; fill them for a service with the shared login set. There is no environment file.\n\n## Run order\n\nToken, Info, Health (HEAD once, then GET), Files, Transfer (the download, then the upload), Results. One token is one check: send Get a token again before the next run.\n\n## Where it lives in the code\n\nsrc/app.rs (the routes), src/health.rs, src/info.rs, src/measuring/files.rs, src/measuring/download.rs, src/measuring/upload.rs, src/results/mod.rs (the handlers), src/access/ (the token, the login and the dev route), src/answer.rs (the errors).\n\n---\n\nThis collection is generated into Postman from the repo. Edits made in the Postman UI are overwritten on the next sync. To experiment, duplicate the collection, work on the copy, then update the committed file.\n\nResponse examples are written from the code and the contracts of the calls; the Date header is left out, the JSON bodies are shown indented, and the token in them is made up.",
+    "description": "# Speed Test API\n\nThe calls an app sends to measure ping, download and upload against this service, and the two around them: GET /api/info before the check and POST /api/results after it. On dev servers an eighth call, POST /api/dev/token, hands out the token.\n\nRoutes at the root of the service's one port (HTTP_ADDR, :8080 by default), built in src/app.rs. HTTP/1.1 only. Nothing is stored but the results: the files are fixed names and sizes over random bytes, and an upload is read and dropped.\n\n## Auth\n\nA Bearer token, on everything but /health and the dev route. The app gets one token per check from its backend, or on a dev server from POST /api/dev/token. A token is a JWT with alg EdDSA, signed by a key of TOKEN_PUBLIC_KEYS (or the dev route's own key), with aud TOKEN_AUDIENCE, an iss in TOKEN_ISSUERS when set, a jti and an exp; it is valid 5 minutes. The collection root sends {{token}}; the Get a token request saves it there.\n\nThe shared login, HTTP Basic with BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD, is the second way in: with it set, either one lets a call in. To use it, set a request's auth to Basic with {{username}} and {{password}}.\n\n| Service has set | Who gets in | 401 carries |\n| --- | --- | --- |\n| Nothing | Everyone; an Authorization header is ignored | - |\n| TOKEN_PUBLIC_KEYS or DEV_TOKEN_URL | A valid Bearer token | WWW-Authenticate: Bearer |\n| BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD | The right Basic login | WWW-Authenticate: Basic realm=\"Speed Test\" |\n| Both | Either | Both lines |\n\n/health answers 200 with or without credentials, right or wrong, and an unknown path answers 404 without them.\n\n## Errors\n\nEvery error the service writes is { \"error\": { \"code\", \"message\" } } with Content-Type: application/json:\n\n| status | code | when |\n| ------ | ---- | ---- |\n| 401 | unauthenticated | No token or login, or a wrong or expired one. |\n| 404 | unknown_file | No test file has this name. |\n| 408 | stalled | An upload sent no byte for STALL_TIMEOUT_SECONDS. |\n| 413 | too_large | An upload over UPLOAD_MAX_BYTES, or a result over 4 KiB. |\n| 416 | invalid_range | The Range is not one range inside the file. |\n| 422 | invalid_result | A result with a number missing, of the wrong type or out of range. |\n| 429 | limit_reached | The check of this token passed CHECK_MAX_DOWNLOAD_BYTES, CHECK_MAX_UPLOAD_BYTES or CHECK_MAX_TRANSFERS. |\n| 503 | server_full | MAX_TRANSFERS transfers run already; Retry-After: 1. |\n| 503 | not_stored | The database did not take the result. |\n\nAn unknown path (404) and a wrong method (405) are answered by the router as plain text. The app acts on the status of an error answer, never on its body.\n\n## What to set\n\nbaseUrl is http://localhost:8080, a service on your own machine (make up with DEV_TOKEN_URL=http://localhost:8080 in .env gives one with the dev route on). Send Get a token first; it fills {{token}}. For a server whose token comes from the app's backend, paste that token into the token variable. username and password are committed empty; fill them for a service with the shared login set. There is no environment file.\n\n## Run order\n\nToken, Info, Health (HEAD once, then GET), Files, Transfer (the download, then the upload), Results. One token is one check: send Get a token again before the next run.\n\n## Where it lives in the code\n\nsrc/app.rs (the routes), src/health.rs, src/info.rs, src/measuring/files.rs, src/measuring/download.rs, src/measuring/upload.rs, src/results/mod.rs (the handlers), src/access/ (the token, the login and the dev route), src/answer.rs (the errors).\n\n---\n\nThis collection is generated into Postman from the repo. Edits made in the Postman UI are overwritten on the next sync. To experiment, duplicate the collection, work on the copy, then update the committed file.\n\nResponse examples are written from the code and the contracts of the calls; the Date header is left out, the JSON bodies are shown indented, and the token in them is made up.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -612,7 +612,7 @@
                 }
               ]
             },
-            "description": "Answers 206 with exactly the asked bytes of a test file. The bytes are random, made once at start and repeated, so a range read twice gives the same bytes; nothing is on disk. The app needs 206 and a Content-Range header and counts the body as it arrives. A client that takes no byte for STALL_TIMEOUT_SECONDS (30) has its connection closed.\n\nAuth: Bearer {{token}}, inherited from the collection root. Checked only when the service has TOKEN_PUBLIC_KEYS or DEV_TOKEN_URL set; with BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set the shared login lets the call in too (set this request's auth to Basic with {{username}} and {{password}}). With none of them set the call is open and an Authorization header is ignored. A refused call answers 401 unauthenticated with WWW-Authenticate: Bearer when tokens are on, WWW-Authenticate: Basic realm=\"Speed Test\" when the login is on, both when both are on.\n\nURL: GET /download/{fileName} (src/measuring/download.rs, routes).\n\nController: src/measuring/download.rs download.\n\n| object | name | type | required | description | example |\n| ------ | ---- | ---- | -------- | ----------- | ------- |\n| path | fileName | string | true | One of the names of GET /api/files. Another name answers 404 unknown_file. | test-1MB.bin |\n| header | Range | string | false | One range: bytes=a-b, bytes=a- or bytes=-n. An end past the file is cut. Without it the whole file comes back with 200. | bytes=0-262143 |\n\n\nResponse shape: the asked bytes; Content-Type: application/octet-stream, Content-Length (the range's length), Content-Range: bytes S-E/size, Accept-Ranges: bytes, Cache-Control: no-store. No Last-Modified, no ETag. HEAD gets the headers.\n\nErrors:\n- 401 unauthenticated: no token, or a wrong or expired one. The answer carries WWW-Authenticate: Bearer (and Basic realm=\"Speed Test\" when the login is on too). Ask the app's backend for a new token and start the check again.\n- 404 unknown_file: \"No test file has this name.\"\n- 416 invalid_range: \"The range is not one range inside the file.\" A start at or after the end, a broken header or several ranges; the answer carries Content-Range: bytes */size.\n- 503 server_full: \"The server runs as many transfers as it may. Try again in a second.\" Only when MAX_TRANSFERS is set; the answer carries Retry-After: 1.\nEvery error the service writes is { \"error\": { \"code\", \"message\" } }.\n\n### Response samples\n\n#### 206 The first 256 KiB of test-1MB.bin\nNo body.\n\n#### 200 No Range header: the whole file\nNo body.\n\n#### 401 No token\n```json\n{\n  \"error\": {\n    \"code\": \"unauthenticated\",\n    \"message\": \"The token is missing, wrong or expired.\"\n  }\n}\n```\n\n#### 404 A file that is not one of the list\n```json\n{\n  \"error\": {\n    \"code\": \"unknown_file\",\n    \"message\": \"No test file has this name.\"\n  }\n}\n```\n\n#### 416 A range that starts after the end of the file\n```json\n{\n  \"error\": {\n    \"code\": \"invalid_range\",\n    \"message\": \"The range is not one range inside the file.\"\n  }\n}\n```\n\n#### 503 The server is full\n```json\n{\n  \"error\": {\n    \"code\": \"server_full\",\n    \"message\": \"The server runs as many transfers as it may. Try again in a second.\"\n  }\n}\n```"
+            "description": "Answers 206 with exactly the asked bytes of a test file. The bytes are random, made once at start and repeated, so a range read twice gives the same bytes; nothing is on disk. The app needs 206 and a Content-Range header and counts the body as it arrives. A client that takes no byte for STALL_TIMEOUT_SECONDS (30) has its connection closed.\n\nAuth: Bearer {{token}}, inherited from the collection root. Checked only when the service has TOKEN_PUBLIC_KEYS or DEV_TOKEN_URL set; with BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set the shared login lets the call in too (set this request's auth to Basic with {{username}} and {{password}}). With none of them set the call is open and an Authorization header is ignored. A refused call answers 401 unauthenticated with WWW-Authenticate: Bearer when tokens are on, WWW-Authenticate: Basic realm=\"Speed Test\" when the login is on, both when both are on.\n\nURL: GET /download/{fileName} (src/measuring/download.rs, routes).\n\nController: src/measuring/download.rs download.\n\n| object | name | type | required | description | example |\n| ------ | ---- | ---- | -------- | ----------- | ------- |\n| path | fileName | string | true | One of the names of GET /api/files. Another name answers 404 unknown_file. | test-1MB.bin |\n| header | Range | string | false | One range: bytes=a-b, bytes=a- or bytes=-n. An end past the file is cut. Without it the whole file comes back with 200. | bytes=0-262143 |\n\n\nResponse shape: the asked bytes; Content-Type: application/octet-stream, Content-Length (the range's length), Content-Range: bytes S-E/size, Accept-Ranges: bytes, Cache-Control: no-store. No Last-Modified, no ETag. HEAD gets the headers.\n\nErrors:\n- 401 unauthenticated: no token, or a wrong or expired one. The answer carries WWW-Authenticate: Bearer (and Basic realm=\"Speed Test\" when the login is on too). Ask the app's backend for a new token and start the check again.\n- 404 unknown_file: \"No test file has this name.\"\n- 416 invalid_range: \"The range is not one range inside the file.\" A start at or after the end, a broken header or several ranges; the answer carries Content-Range: bytes */size.\n- 429 limit_reached: the check of this token passed its limit: more than CHECK_MAX_DOWNLOAD_BYTES down, CHECK_MAX_UPLOAD_BYTES up (2 GiB each by default), or more than CHECK_MAX_TRANSFERS transfers at once (8). Only calls with a token are counted.\n- 503 server_full: \"The server runs as many transfers as it may. Try again in a second.\" Only when MAX_TRANSFERS is set; the answer carries Retry-After: 1.\nEvery error the service writes is { \"error\": { \"code\", \"message\" } }.\n\n### Response samples\n\n#### 206 The first 256 KiB of test-1MB.bin\nNo body.\n\n#### 200 No Range header: the whole file\nNo body.\n\n#### 401 No token\n```json\n{\n  \"error\": {\n    \"code\": \"unauthenticated\",\n    \"message\": \"The token is missing, wrong or expired.\"\n  }\n}\n```\n\n#### 404 A file that is not one of the list\n```json\n{\n  \"error\": {\n    \"code\": \"unknown_file\",\n    \"message\": \"No test file has this name.\"\n  }\n}\n```\n\n#### 416 A range that starts after the end of the file\n```json\n{\n  \"error\": {\n    \"code\": \"invalid_range\",\n    \"message\": \"The range is not one range inside the file.\"\n  }\n}\n```\n\n#### 429 The check passed its limit\n```json\n{\n  \"error\": {\n    \"code\": \"limit_reached\",\n    \"message\": \"This check has moved as much as it may. Ask for a new token to start another check.\"\n  }\n}\n```\n\n#### 503 The server is full\n```json\n{\n  \"error\": {\n    \"code\": \"server_full\",\n    \"message\": \"The server runs as many transfers as it may. Try again in a second.\"\n  }\n}\n```"
           },
           "response": [
             {
@@ -911,6 +911,59 @@
               "body": "{\n  \"error\": {\n    \"code\": \"invalid_range\",\n    \"message\": \"The range is not one range inside the file.\"\n  }\n}"
             },
             {
+              "name": "429 - The check passed its limit",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Range",
+                    "value": "bytes=0-262143",
+                    "type": "text",
+                    "description": "One range, start and end both included, inside the file. The app always sends one."
+                  }
+                ],
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJkZXYiLCJhdWQiOiJzcGVlZC10ZXN0Iiwic3ViIjoiZGV2IiwianRpIjoiMGI1ZTJhNTEtN2MxZC00ZjBlLTlhNDMtNmQyZjhjMWU1YjcwIiwiaWF0IjoxNzk3NDkwODAwLCJleHAiOjE3OTc0OTExMDB9.BwoNEBMWGRwfIiUoKy4xNDc6PUBDRklMT1JVWFteYWRnam1wc3Z5fH-ChYiLjpGUl5qdoKOmqayvsrW4u77BxA",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/download/:fileName",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "download",
+                    ":fileName"
+                  ],
+                  "variable": [
+                    {
+                      "key": "fileName",
+                      "value": "test-1MB.bin",
+                      "description": "The file of this example."
+                    }
+                  ]
+                }
+              },
+              "status": "Too Many Requests",
+              "code": 429,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"limit_reached\",\n    \"message\": \"This check has moved as much as it may. Ask for a new token to start another check.\"\n  }\n}"
+            },
+            {
               "name": "503 - The server is full",
               "originalRequest": {
                 "method": "GET",
@@ -1000,7 +1053,7 @@
                 "upload"
               ]
             },
-            "description": "Reads the body and drops it, then answers 204. The app sends random bytes with Content-Length; this request sends 16 bytes. Neither header is read. A body the client cuts is answered with 400 to a connection the client has left, so only the call line shows it.\n\nAuth: Bearer {{token}}, inherited from the collection root. Checked only when the service has TOKEN_PUBLIC_KEYS or DEV_TOKEN_URL set; with BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set the shared login lets the call in too (set this request's auth to Basic with {{username}} and {{password}}). With none of them set the call is open and an Authorization header is ignored. A refused call answers 401 unauthenticated with WWW-Authenticate: Bearer when tokens are on, WWW-Authenticate: Basic realm=\"Speed Test\" when the login is on, both when both are on.\n\nURL: POST /upload (src/measuring/upload.rs, routes).\n\nController: src/measuring/upload.rs upload.\n\n| object | name | type | required | description | example |\n| ------ | ---- | ---- | -------- | ----------- | ------- |\n| header | X-Speedcheck-Light | string | false | Optional. The service does not read it. | 1 |\n\n\nBody (application/octet-stream): any bytes, at most UPLOAD_MAX_BYTES (16 MiB, 16,777,216 bytes, by default).\n\nResponse shape: no body.\n\nErrors:\n- 401 unauthenticated: no token, or a wrong or expired one. The answer carries WWW-Authenticate: Bearer (and Basic realm=\"Speed Test\" when the login is on too). Ask the app's backend for a new token and start the check again.\n- 408 stalled: \"The body stopped arriving.\" No byte for STALL_TIMEOUT_SECONDS (30); the connection is closed.\n- 413 too_large: \"The body is over 16 MiB.\" A Content-Length over the limit is refused before the body is read; a body that grows past it is cut and the connection closed.\n- 503 server_full: \"The server runs as many transfers as it may. Try again in a second.\" Only when MAX_TRANSFERS is set; the answer carries Retry-After: 1.\nEvery error the service writes is { \"error\": { \"code\", \"message\" } }.\n\n### Response samples\n\n#### 204 Read and dropped\nNo body.\n\n#### 401 No token\n```json\n{\n  \"error\": {\n    \"code\": \"unauthenticated\",\n    \"message\": \"The token is missing, wrong or expired.\"\n  }\n}\n```\n\n#### 408 The body stopped arriving\n```json\n{\n  \"error\": {\n    \"code\": \"stalled\",\n    \"message\": \"The body stopped arriving.\"\n  }\n}\n```\n\n#### 413 A body over 16 MiB\n```json\n{\n  \"error\": {\n    \"code\": \"too_large\",\n    \"message\": \"The body is over 16 MiB.\"\n  }\n}\n```\n\n#### 503 The server is full\n```json\n{\n  \"error\": {\n    \"code\": \"server_full\",\n    \"message\": \"The server runs as many transfers as it may. Try again in a second.\"\n  }\n}\n```"
+            "description": "Reads the body and drops it, then answers 204. The app sends random bytes with Content-Length; this request sends 16 bytes. Neither header is read. A body the client cuts is answered with 400 to a connection the client has left, so only the call line shows it.\n\nAuth: Bearer {{token}}, inherited from the collection root. Checked only when the service has TOKEN_PUBLIC_KEYS or DEV_TOKEN_URL set; with BASIC_AUTH_USERNAME and BASIC_AUTH_PASSWORD set the shared login lets the call in too (set this request's auth to Basic with {{username}} and {{password}}). With none of them set the call is open and an Authorization header is ignored. A refused call answers 401 unauthenticated with WWW-Authenticate: Bearer when tokens are on, WWW-Authenticate: Basic realm=\"Speed Test\" when the login is on, both when both are on.\n\nURL: POST /upload (src/measuring/upload.rs, routes).\n\nController: src/measuring/upload.rs upload.\n\n| object | name | type | required | description | example |\n| ------ | ---- | ---- | -------- | ----------- | ------- |\n| header | X-Speedcheck-Light | string | false | Optional. The service does not read it. | 1 |\n\n\nBody (application/octet-stream): any bytes, at most UPLOAD_MAX_BYTES (16 MiB, 16,777,216 bytes, by default).\n\nResponse shape: no body.\n\nErrors:\n- 401 unauthenticated: no token, or a wrong or expired one. The answer carries WWW-Authenticate: Bearer (and Basic realm=\"Speed Test\" when the login is on too). Ask the app's backend for a new token and start the check again.\n- 408 stalled: \"The body stopped arriving.\" No byte for STALL_TIMEOUT_SECONDS (30); the connection is closed.\n- 413 too_large: \"The body is over 16 MiB.\" A Content-Length over the limit is refused before the body is read; a body that grows past it is cut and the connection closed.\n- 429 limit_reached: the check of this token passed its limit: more than CHECK_MAX_DOWNLOAD_BYTES down, CHECK_MAX_UPLOAD_BYTES up (2 GiB each by default), or more than CHECK_MAX_TRANSFERS transfers at once (8). Only calls with a token are counted. A body without Content-Length is counted as it arrives and cut when it passes the limit; the answer carries Connection: close.\n- 503 server_full: \"The server runs as many transfers as it may. Try again in a second.\" Only when MAX_TRANSFERS is set; the answer carries Retry-After: 1.\nEvery error the service writes is { \"error\": { \"code\", \"message\" } }.\n\n### Response samples\n\n#### 204 Read and dropped\nNo body.\n\n#### 401 No token\n```json\n{\n  \"error\": {\n    \"code\": \"unauthenticated\",\n    \"message\": \"The token is missing, wrong or expired.\"\n  }\n}\n```\n\n#### 408 The body stopped arriving\n```json\n{\n  \"error\": {\n    \"code\": \"stalled\",\n    \"message\": \"The body stopped arriving.\"\n  }\n}\n```\n\n#### 413 A body over 16 MiB\n```json\n{\n  \"error\": {\n    \"code\": \"too_large\",\n    \"message\": \"The body is over 16 MiB.\"\n  }\n}\n```\n\n#### 429 The check passed its limit\n```json\n{\n  \"error\": {\n    \"code\": \"limit_reached\",\n    \"message\": \"This check has moved as much as it may. Ask for a new token to start another check.\"\n  }\n}\n```\n\n#### 503 The server is full\n```json\n{\n  \"error\": {\n    \"code\": \"server_full\",\n    \"message\": \"The server runs as many transfers as it may. Try again in a second.\"\n  }\n}\n```"
           },
           "response": [
             {
@@ -1220,6 +1273,65 @@
               ],
               "cookie": [],
               "body": "{\n  \"error\": {\n    \"code\": \"too_large\",\n    \"message\": \"The body is over 16 MiB.\"\n  }\n}"
+            },
+            {
+              "name": "429 - The check passed its limit",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/octet-stream",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-Speedcheck-Light",
+                    "value": "1",
+                    "type": "text",
+                    "description": "Optional. The service does not read it."
+                  }
+                ],
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJkZXYiLCJhdWQiOiJzcGVlZC10ZXN0Iiwic3ViIjoiZGV2IiwianRpIjoiMGI1ZTJhNTEtN2MxZC00ZjBlLTlhNDMtNmQyZjhjMWU1YjcwIiwiaWF0IjoxNzk3NDkwODAwLCJleHAiOjE3OTc0OTExMDB9.BwoNEBMWGRwfIiUoKy4xNDc6PUBDRklMT1JVWFteYWRnam1wc3Z5fH-ChYiLjpGUl5qdoKOmqayvsrW4u77BxA",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/upload",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "upload"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "0123456789abcdef"
+                }
+              },
+              "status": "Too Many Requests",
+              "code": 429,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Connection",
+                  "value": "close",
+                  "type": "text"
+                },
+                {
+                  "key": "Content-Type",
+                  "value": "application/json",
+                  "type": "text"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"limit_reached\",\n    \"message\": \"This check has moved as much as it may. Ask for a new token to start another check.\"\n  }\n}"
             },
             {
               "name": "503 - The server is full",

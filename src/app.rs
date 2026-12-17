@@ -11,6 +11,7 @@ use crate::access::dev::DevTokens;
 use crate::access::{self, Access};
 use crate::answer;
 use crate::call::{self, Recorder};
+use crate::checks::{self, Checks};
 use crate::config::{Config, Vars};
 use crate::health;
 use crate::info;
@@ -27,11 +28,13 @@ pub struct Context {
     pub log: Log,
     pub store: Option<Store>,
     pub metrics: Metrics,
+    pub checks: Checks,
 }
 
 impl Context {
     pub fn new(config: Config, log: Log, store: Option<Store>) -> Context {
         Context {
+            checks: Checks::from_config(&config),
             config: Arc::new(config),
             log,
             store,
@@ -85,6 +88,7 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
         ))),
         _ => None,
     };
+    let sweeping = tokio::spawn(checks::keep_swept(context.checks.clone()));
 
     let metrics_server = metrics_listener.map(|(metrics_listener, metrics_addr)| {
         log.info(
@@ -122,6 +126,7 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
         drop(stop_metrics);
         let _ = task.await;
     }
+    sweeping.abort();
     if let Some(retention) = retention {
         retention.abort();
     }
@@ -182,6 +187,10 @@ fn router(context: &Context) -> Router {
         .merge(measuring::routes(context))
         .merge(info::routes(context))
         .merge(results::routes(context))
+        .route_layer(axum::middleware::from_fn_with_state(
+            context.checks.clone(),
+            checks::enter,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             Access::from_context(context, dev.as_ref()),
             access::guard,

@@ -15,6 +15,7 @@ use http_body::{Frame, SizeHint};
 
 use crate::answer;
 use crate::call::Call;
+use crate::checks::Check;
 use crate::metrics::Direction;
 use crate::server::Wire;
 
@@ -71,6 +72,7 @@ async fn download(
     State(downloads): State<Downloads>,
     method: Method,
     call: Option<Extension<Call>>,
+    check: Option<Extension<Check>>,
     wire: Option<Extension<Wire>>,
     name: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
@@ -109,9 +111,19 @@ async fn download(
     let body = if method == Method::HEAD {
         Body::empty()
     } else {
+        let place = match check
+            .map(|Extension(check)| check.start(Direction::Download, Some(end - start)))
+        {
+            None => None,
+            Some(Ok(place)) => Some(place),
+            Some(Err(refused)) => return refused,
+        };
         let wire = wire.map(|Extension(wire)| wire);
         let watchdog = Watchdog::start(downloads.stall_timeout, wire.clone());
-        let transfer = match downloads.transfers.begin(Direction::Download, watchdog) {
+        let transfer = match downloads
+            .transfers
+            .begin(Direction::Download, watchdog, place)
+        {
             Ok(transfer) => transfer,
             Err(refused) => return refused,
         };

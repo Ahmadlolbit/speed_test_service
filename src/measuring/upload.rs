@@ -10,6 +10,7 @@ use http_body_util::BodyExt;
 
 use crate::answer;
 use crate::call::Call;
+use crate::checks::{self, Check};
 use crate::metrics::Direction;
 
 use super::transfer::Transfers;
@@ -40,6 +41,7 @@ pub fn routes(
 async fn upload(State(uploads): State<Uploads>, request: Request) -> Response {
     let limit = uploads.limit;
     let call = request.extensions().get::<Call>().cloned();
+    let check = request.extensions().get::<Check>().cloned();
     let declared = request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -48,7 +50,15 @@ async fn upload(State(uploads): State<Uploads>, request: Request) -> Response {
     if declared.is_some_and(|length| length > limit) {
         return too_large(limit);
     }
-    let transfer = match uploads.transfers.begin(Direction::Upload, None) {
+    let place = match check.map(|check| check.start(Direction::Upload, declared)) {
+        None => None,
+        Some(Ok(place)) => Some(place),
+        Some(Err(mut refused)) => {
+            close(&mut refused);
+            return refused;
+        }
+    };
+    let transfer = match uploads.transfers.begin(Direction::Upload, None, place) {
         Ok(transfer) => transfer,
         Err(refused) => return refused,
     };
@@ -72,12 +82,17 @@ async fn upload(State(uploads): State<Uploads>, request: Request) -> Response {
                 };
                 let length = data.len() as u64;
                 received = received.saturating_add(length);
-                transfer.moved(length);
+                let within = transfer.moved(length);
                 if let Some(call) = &call {
                     call.count(length);
                 }
                 if received > limit {
                     return too_large(limit);
+                }
+                if !within {
+                    let mut refused = checks::limit_reached();
+                    close(&mut refused);
+                    return refused;
                 }
             }
         }
@@ -218,6 +233,73 @@ mod tests {
             body,
             "{\"error\":{\"code\":\"stalled\",\"message\":\"The body stopped arriving.\"}}\n"
         );
+    }
+
+    fn check(upload_bytes: u64) -> crate::checks::Check {
+        let caller = crate::access::Caller {
+            jti: uuid::Uuid::from_u128(1),
+            iss: "brand-a".to_string(),
+            sub: None,
+            expires_at: std::time::SystemTime::now() + Duration::from_secs(300),
+        };
+        let limits = crate::checks::Limits {
+            download_bytes: None,
+            upload_bytes: Some(upload_bytes),
+            transfers: None,
+        };
+        crate::checks::Checks::new(limits, Duration::ZERO).enter(
+            &caller,
+            std::time::SystemTime::now(),
+            tokio::time::Instant::now(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_body_without_a_length_that_passes_the_check_is_429() {
+        let check = check(15);
+        let chunks = futures_util::stream::iter([
+            Ok::<_, std::io::Error>(Bytes::from_static(&[1; 10])),
+            Ok(Bytes::from_static(&[1; 10])),
+        ]);
+        let mut request = post_body(Body::from_stream(chunks));
+        request.extensions_mut().insert(check.clone());
+        let (status, connection, body) = send(100, request).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(connection.as_deref(), Some("close"));
+        assert!(body.contains("\"limit_reached\""), "{body}");
+        assert_eq!(check.moved().upload, 20);
+    }
+
+    #[tokio::test]
+    async fn a_length_that_passes_the_check_is_429_before_reading() {
+        let check = check(15);
+        let mut request = Request::post("/upload")
+            .header(header::CONTENT_LENGTH, "16")
+            .body(Body::from(Bytes::from_static(&[1; 16])))
+            .unwrap();
+        request.extensions_mut().insert(check.clone());
+        let (status, connection, _) = send(100, request).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(connection.as_deref(), Some("close"));
+        assert_eq!(check.moved().upload, 0);
+        let mut request = Request::post("/upload")
+            .header(header::CONTENT_LENGTH, "15")
+            .body(Body::from(Bytes::from_static(&[1; 15])))
+            .unwrap();
+        request.extensions_mut().insert(check.clone());
+        assert_eq!(send(100, request).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(check.moved().upload, 15);
+    }
+
+    #[tokio::test]
+    async fn the_upload_limit_answers_before_the_check() {
+        let check = check(5);
+        let mut request = Request::post("/upload")
+            .header(header::CONTENT_LENGTH, "17")
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(check);
+        assert_eq!(send(16, request).await.0, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

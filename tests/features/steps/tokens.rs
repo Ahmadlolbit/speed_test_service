@@ -127,7 +127,7 @@ fn the_header_has_the_values(
     }
 }
 
-async fn send_with_token(
+pub async fn send_with_token(
     service: &mut Service,
     method: &str,
     path: &str,

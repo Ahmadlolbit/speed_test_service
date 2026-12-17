@@ -4,6 +4,7 @@ pub mod access;
 pub mod answer;
 pub mod app;
 pub mod call;
+pub mod checks;
 pub mod client_ip;
 pub mod config;
 pub mod health;

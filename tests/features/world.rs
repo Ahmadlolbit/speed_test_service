@@ -38,6 +38,8 @@ pub struct Service {
     pub turn: Option<Turn>,
     pub sdk_answers: Vec<crate::steps::sdk::SdkAnswer>,
     pub token: Option<String>,
+    pub statuses: Vec<u16>,
+    pub held: Vec<TcpStream>,
     running: Option<Running>,
 }
 
@@ -96,6 +98,8 @@ impl Service {
             turn: None,
             sdk_answers: Vec::new(),
             token: None,
+            statuses: Vec::new(),
+            held: Vec::new(),
             running: None,
         }
     }

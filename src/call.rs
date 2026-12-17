@@ -1,6 +1,6 @@
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -12,6 +12,7 @@ use bytes::Bytes;
 use http_body::{Frame, SizeHint};
 use serde_json::Value;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 use crate::log::Log;
 use crate::metrics::{self, Metrics};
@@ -37,6 +38,7 @@ struct Record {
     started: Instant,
     status: AtomicU16,
     bytes: AtomicU64,
+    test_id: OnceLock<Uuid>,
 }
 
 impl Call {
@@ -50,11 +52,16 @@ impl Call {
             started: Instant::now(),
             status: AtomicU16::new(0),
             bytes: AtomicU64::new(0),
+            test_id: OnceLock::new(),
         }))
     }
 
     pub fn count(&self, bytes: u64) {
         self.0.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn test_id(&self, test_id: Uuid) {
+        let _ = self.0.test_id.set(test_id);
     }
 
     pub fn answered(&self, status: StatusCode) {
@@ -73,16 +80,17 @@ impl Drop for Record {
             status => status,
         };
         let duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.log.info(
-            "call",
-            &[
-                ("method", Value::from(self.method.as_str())),
-                ("path", Value::from(self.path.as_str())),
-                ("status", Value::from(status)),
-                ("duration_ms", Value::from(duration_ms)),
-                ("bytes", Value::from(self.bytes.load(Ordering::Relaxed))),
-            ],
-        );
+        let mut fields = vec![
+            ("method", Value::from(self.method.as_str())),
+            ("path", Value::from(self.path.as_str())),
+            ("status", Value::from(status)),
+            ("duration_ms", Value::from(duration_ms)),
+            ("bytes", Value::from(self.bytes.load(Ordering::Relaxed))),
+        ];
+        if let Some(test_id) = self.test_id.get() {
+            fields.push(("test_id", Value::from(test_id.to_string())));
+        }
+        self.log.info("call", &fields);
         self.metrics.call(&self.route, status);
     }
 }
@@ -287,6 +295,26 @@ mod tests {
         assert!(!text.contains("elsewhere"), "{text}");
         assert!(!text.contains("b%20c"), "{text}");
         assert_eq!(buffer.lines().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_call_of_a_check_names_its_test_id() {
+        let buffer = Buffer::default();
+        let recorder = recorder(&buffer);
+        let test_id = Uuid::from_u128(7);
+        let call = Call::start(&recorder, "GET", "/api/info", Some("/api/info"));
+        call.test_id(test_id);
+        call.answered(StatusCode::OK);
+        drop(call);
+        drop(Call::start(
+            &recorder,
+            "GET",
+            "/api/info",
+            Some("/api/info"),
+        ));
+        let lines = buffer.lines();
+        assert_eq!(lines[0]["test_id"], test_id.to_string());
+        assert!(!lines[1].as_object().unwrap().contains_key("test_id"));
     }
 
     #[tokio::test]
