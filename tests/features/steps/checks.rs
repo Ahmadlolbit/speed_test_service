@@ -243,3 +243,114 @@ fn client() -> reqwest::Client {
         .build()
         .expect("a client")
 }
+
+const GOOD_RESULT: &str = r#"{"ping_ms":23.4,"download_mbps":48.21,"upload_mbps":11.07}"#;
+const BACKEND_PUBLIC_KEY: &str = "359xOoSX6fGK//2AvuFu0uapzzXHH/cZkLWT585LTP4=";
+const BACKEND_TOKEN: &str = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJicmFuZC1hIiwiYXVkIjoic3BlZWQtdGVzdCIsInN1YiI6IjAwMDAwMDAwMCIsImp0aSI6IjU0YTBlNmE2LWI5ZGUtNGNjZS1hMmEyLTkxZTNhMTU3NWU5NSIsImlhdCI6MTc5NzQ5MjcxOCwiZXhwIjo0MTAyNDQ0ODAwfQ.hZnfZBUo3F1G8TRZTxAR8krJGlr8QKthBAJTuAOyxo57lJ4JlurkwyAsimMIhuY1ppuaLw5xba02wOaGcyTvCw";
+
+#[given(regex = r"^the service takes tokens signed by the backend's key$")]
+fn the_service_takes_the_backends_tokens(service: &mut Service) {
+    service.set("TOKEN_PUBLIC_KEYS", BACKEND_PUBLIC_KEY);
+    service.set("TOKEN_ISSUERS", "brand-a,brand-b");
+}
+
+#[given(regex = r"^the app holds the token made by the backend's own code$")]
+fn the_app_holds_the_backends_token(service: &mut Service) {
+    service.token = Some(BACKEND_TOKEN.to_string());
+}
+
+#[when(regex = r"^the app keeps the token of the last answer$")]
+fn the_app_keeps_the_token_of_the_last_answer(service: &mut Service) -> Outcome {
+    let answer: Value = serde_json::from_slice(&service.answer()?.body)
+        .map_err(|error| format!("the last answer is not JSON: {error}"))?;
+    let token = answer["data"]["token"]
+        .as_str()
+        .ok_or_else(|| format!("the last answer has no token: {answer}"))?;
+    service.token = Some(token.to_string());
+    Ok(())
+}
+
+#[when(regex = r"^a good result arrives with the same token$")]
+async fn a_good_result_arrives_with_the_same_token(service: &mut Service) -> Outcome {
+    let headers = [bearer(service)?];
+    service
+        .send(
+            "POST",
+            "/api/results",
+            &headers,
+            GOOD_RESULT.as_bytes().to_vec(),
+        )
+        .await
+}
+
+#[when(regex = r"^POST /api/results arrives with the body and the same token:$")]
+async fn a_result_arrives_with_the_body_and_the_same_token(
+    service: &mut Service,
+    #[step] step: &cucumber::gherkin::Step,
+) -> Outcome {
+    let body = step
+        .docstring
+        .clone()
+        .map(|text| text.trim().to_string())
+        .ok_or_else(|| "the step has no text".to_string())?;
+    let headers = [bearer(service)?];
+    service
+        .send("POST", "/api/results", &headers, body.into_bytes())
+        .await
+}
+
+#[when(regex = r"^(\d+) good results arrive at once with the same token$")]
+async fn good_results_at_once(service: &mut Service, count: usize) -> Outcome {
+    let url = format!("http://{}/api/results", service.addr);
+    let authorization = bearer(service)?.1;
+    let calls = (0..count).map(|_| {
+        let request = client()
+            .post(url.clone())
+            .header("Authorization", authorization.clone())
+            .body(GOOD_RESULT);
+        async move {
+            let answer = request.send().await.map_err(|error| error.to_string())?;
+            Ok::<u16, String>(answer.status().as_u16())
+        }
+    });
+    service.statuses = futures_util::future::join_all(calls)
+        .await
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    Ok(())
+}
+
+#[then(regex = r#"^the log has (\d+) lines? "(.*)"$"#)]
+fn the_log_has_lines(service: &mut Service, want: usize, msg: String) -> Outcome {
+    let got = service
+        .log
+        .lines()
+        .iter()
+        .filter(|line| line["msg"] == msg.as_str())
+        .count();
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!(
+            "the log has {got} lines {msg:?}, want {want}: {}",
+            service.log.text()
+        ))
+    }
+}
+
+#[then(regex = r#"^the "(\w+)" line carries the test id of the token$"#)]
+fn the_line_carries_the_test_id(service: &mut Service, msg: String) -> Outcome {
+    let test_id = test_id(service)?;
+    let lines = service.log.lines();
+    let line = lines
+        .iter()
+        .find(|line| line["msg"] == msg.as_str())
+        .ok_or_else(|| format!("the log has no {msg:?} line"))?;
+    if line["test_id"] == test_id.as_str() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the {msg:?} line is {line}, want the test id {test_id}"
+        ))
+    }
+}

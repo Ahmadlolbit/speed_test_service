@@ -334,6 +334,21 @@ async fn the_stored_row_has(service: &mut Service, #[step] step: &Step) -> Outco
     Ok(())
 }
 
+#[then(regex = r"^the stored row has the test id of the token$")]
+async fn the_stored_row_has_the_test_id(service: &mut Service) -> Outcome {
+    let want = crate::steps::checks::test_id(service)?;
+    let mut connection = database::connect(scenario_url(service)?).await?;
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT test_id::text FROM speed_test_results")
+        .fetch_all(&mut connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    let _ = connection.close().await;
+    match rows.as_slice() {
+        [(got,)] if *got == want => Ok(()),
+        got => Err(format!("the table holds {got:?}, want one row with {want}")),
+    }
+}
+
 #[then(regex = r"^the log does not show the database address or its password$")]
 fn the_log_does_not_show_the_database(service: &mut Service) -> Outcome {
     let url = service

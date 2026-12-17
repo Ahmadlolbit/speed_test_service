@@ -163,3 +163,64 @@ Feature: Storage
     And the newest 5 rows are locked for 12 seconds
     Then deleting results older than 30 days in batches of 10 within 5 seconds stops after deleting 20
     And the table speed_test_results holds 5 rows
+
+  Scenario: One whole check with a dev token is stored with the server's own counts, once
+    Given the setting DEV_TOKEN_URL is "https://speedtest.example.com"
+    And the service has a database of its own
+    And the database is migrated
+    And the service runs
+    When POST /api/dev/token arrives
+    And the app keeps the token of the last answer
+    And GET /api/info arrives with the same token
+    And GET /health arrives
+    And GET /download/test-1MB.bin arrives with the range "bytes=0-262143" and the same token
+    And GET /download/test-5MB.bin arrives with the same token
+    And POST /upload arrives with 65536 random bytes and the same token
+    And POST /upload arrives with 1000 random bytes and the same token
+    And a good result arrives with the same token
+    Then the answer is 204
+    And the stored row has:
+      | field          | value   |
+      | brand          | "dev"   |
+      | subscriber     | "dev"   |
+      | download_bytes | 5505024 |
+      | upload_bytes   | 66536   |
+      | started_at     | set     |
+    And the stored row has the test id of the token
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the table speed_test_results holds 1 row
+    And the log has 1 line "result"
+
+  Scenario: A check with the token made by the backend's own code is stored with its brand and subscriber
+    Given the service takes tokens signed by the backend's key
+    And the service has a database of its own
+    And the database is migrated
+    And the service runs
+    And the app holds the token made by the backend's own code
+    When GET /download/test-1MB.bin arrives with the range "bytes=0-99" and the same token
+    And a good result arrives with the same token
+    Then the answer is 204
+    And the stored row has:
+      | field          | value                                  |
+      | test_id        | "54a0e6a6-b9de-4cce-a2a2-91e3a1575e95" |
+      | brand          | "brand-a"                              |
+      | subscriber     | "000000000"                            |
+      | download_bytes | 100                                    |
+      | upload_bytes   | 0                                      |
+
+  Scenario: A result that was not stored frees its check, and a later send is stored
+    Given the service takes tokens signed by the test key
+    And the service has a database of its own
+    And the database is migrated
+    And the service runs
+    And the app holds a token of the test key
+    And the table speed_test_results is locked for 4 seconds
+    When a good result arrives with the same token
+    Then the answer is 503
+    And the error code is "not_stored"
+    And after 2 seconds the table speed_test_results holds 0 rows
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the table speed_test_results holds 1 row
+    And the stored row has the test id of the token

@@ -1,6 +1,6 @@
 mod answers;
 mod calls;
-mod checks;
+pub mod checks;
 mod connections;
 mod database;
 mod download;

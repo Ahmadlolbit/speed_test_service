@@ -165,3 +165,75 @@ Feature: One check
     Then the answer is 200
     And the log has 1 call line for GET /api/files with status 200
     And the call line for GET /api/files carries the test id of the token
+
+  Scenario: The first result of a check is taken with the server's own counts, a second answers 204 and is dropped
+    Given the service takes tokens signed by the test key
+    And the service has a metrics port
+    And the service runs
+    And the app holds a token of the test key
+    When GET /api/info arrives with the same token
+    And GET /download/test-1MB.bin arrives with the range "bytes=0-262143" and the same token
+    And GET /download/test-1MB.bin arrives with the same token
+    And HEAD /download/test-1MB.bin arrives with the same token
+    And POST /upload arrives with 1000 random bytes and the same token
+    And POST /upload arrives with 24 random bytes and the same token
+    And a good result arrives with the same token
+    Then the answer is 204
+    And the log has a line "result" at level INFO with:
+      | field          | value       |
+      | brand          | "brand-a"   |
+      | subscriber     | "100200300" |
+      | download_bytes | 1310720     |
+      | upload_bytes   | 1024        |
+    And the "result" line carries the test id of the token
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the body is empty
+    And the log has 1 line "result"
+    And the metrics show "speed_test_results_total{brand="brand-a"} 1"
+    And the metrics show "speed_test_result_ping_ms_count 1"
+
+  Scenario: Results of one check at the same moment are taken once
+    Given the service takes tokens signed by the test key
+    And the service runs
+    And the app holds a token of the test key
+    When 6 good results arrive at once with the same token
+    Then 6 of them answer 204
+    And the log has 1 line "result"
+
+  Scenario: A bad result does not use up the check
+    Given the service takes tokens signed by the test key
+    And the service runs
+    And the app holds a token of the test key
+    When POST /api/results arrives with the body and the same token:
+      """
+      {"ping_ms":1,"download_mbps":2}
+      """
+    Then the answer is 422
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the log has 1 line "result"
+
+  Scenario: Each check takes its own result
+    Given the service takes tokens signed by the test key
+    And the service runs
+    And the app holds a token of the test key
+    When a good result arrives with the same token
+    Then the log has 1 line "result"
+    Given the app holds a token of the test key
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the log has 2 lines "result"
+
+  Scenario: Results without a token are taken every time
+    Given the service runs
+    When POST /api/results arrives with the body:
+      """
+      {"ping_ms":1,"download_mbps":2,"upload_mbps":3}
+      """
+    And POST /api/results arrives with the body:
+      """
+      {"ping_ms":1,"download_mbps":2,"upload_mbps":3}
+      """
+    Then the answer is 204
+    And the log has 2 lines "result"

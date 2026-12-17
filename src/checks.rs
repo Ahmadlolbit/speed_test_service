@@ -55,6 +55,21 @@ struct Usage {
     download: Bytes,
     upload: Bytes,
     transfers: usize,
+    result: Taking,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Taking {
+    #[default]
+    Open,
+    Busy,
+    Done,
+}
+
+#[derive(Debug)]
+pub struct Claim {
+    check: Check,
+    finished: bool,
 }
 
 #[derive(Debug, Default)]
@@ -175,6 +190,18 @@ impl Check {
         })
     }
 
+    pub fn claim_result(&self) -> Option<Claim> {
+        let mut usage = lock(&self.0.usage);
+        if usage.result != Taking::Open {
+            return None;
+        }
+        usage.result = Taking::Busy;
+        Some(Claim {
+            check: self.clone(),
+            finished: false,
+        })
+    }
+
     pub fn started_at(&self) -> OffsetDateTime {
         self.0.started_at
     }
@@ -212,6 +239,21 @@ impl Place {
             .limits
             .bytes(self.direction)
             .is_none_or(|max| bytes.held <= max)
+    }
+}
+
+impl Claim {
+    pub fn finish(mut self, stored: bool) {
+        self.finished = true;
+        lock(&self.check.0.usage).result = if stored { Taking::Done } else { Taking::Open };
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if !self.finished {
+            lock(&self.check.0.usage).result = Taking::Open;
+        }
     }
 }
 
@@ -491,6 +533,62 @@ mod tests {
             first.started_at().unix_timestamp(),
             i64::try_from(WALL).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_first_result_of_a_check_is_taken() {
+        let checks = checks(Limits::default());
+        let check = checks.enter(&caller(1), wall(), Instant::now());
+        let claim = check.claim_result().unwrap();
+        assert!(check.claim_result().is_none());
+        claim.finish(true);
+        assert!(check.claim_result().is_none());
+        assert!(
+            checks
+                .enter(&caller(1), wall(), Instant::now())
+                .claim_result()
+                .is_none()
+        );
+        assert!(
+            checks
+                .enter(&caller(2), wall(), Instant::now())
+                .claim_result()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_result_that_was_not_stored_frees_the_check() {
+        let check = checks(Limits::default()).enter(&caller(1), wall(), Instant::now());
+        check.claim_result().unwrap().finish(false);
+        let again = check.claim_result().unwrap();
+        drop(again);
+        let last = check.claim_result().unwrap();
+        last.finish(true);
+        assert!(check.claim_result().is_none());
+    }
+
+    #[tokio::test]
+    async fn results_at_the_same_moment_are_taken_once() {
+        for _ in 0..200 {
+            let check = checks(Limits::default()).enter(&caller(1), wall(), Instant::now());
+            let gate = Arc::new(Barrier::new(8));
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let check = check.clone();
+                    let gate = gate.clone();
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        check.claim_result()
+                    })
+                })
+                .collect();
+            let claims: Vec<Claim> = threads
+                .into_iter()
+                .filter_map(|thread| thread.join().unwrap())
+                .collect();
+            assert_eq!(claims.len(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]

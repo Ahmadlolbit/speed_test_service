@@ -17,8 +17,10 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::access::Caller;
 use crate::answer;
 use crate::app::Context;
+use crate::checks::Check;
 use crate::client_ip;
 use crate::config::Config;
 use crate::log::Log;
@@ -85,13 +87,16 @@ async fn take(
             return answer::error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_result", &message);
         }
     };
+    let caller = parts.extensions.get::<Caller>();
+    let check = parts.extensions.get::<Check>();
+    let claim = match check.map(Check::claim_result) {
+        None => None,
+        Some(Some(claim)) => Some(claim),
+        Some(None) => return StatusCode::NO_CONTENT.into_response(),
+    };
     let result = Entry {
         report,
-        check: parts
-            .extensions
-            .get::<CheckDetails>()
-            .cloned()
-            .unwrap_or_default(),
+        check: details(caller, check),
         ip: client_ip::find(peer.ip(), &parts.headers, &results.config.trusted_proxies),
         user_agent: user_agent(&parts.headers),
         server: results.config.server_id.clone(),
@@ -100,20 +105,49 @@ async fn take(
     results
         .metrics
         .result(result.check.brand.as_deref(), &result.report);
-    if let Some(store) = &results.store
-        && let Err(error) = store.insert(&result).await
-    {
-        results
-            .log
-            .error("result not stored", &[("error", Value::from(error))]);
-        results.metrics.result_not_stored();
-        return answer::error(
+    let Some(store) = results.store.clone() else {
+        if let Some(claim) = claim {
+            claim.finish(true);
+        }
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let writing = tokio::spawn(async move {
+        let written = store.insert(&result).await;
+        if let Err(error) = &written {
+            results.log.error(
+                "result not stored",
+                &[("error", Value::from(error.as_str()))],
+            );
+            results.metrics.result_not_stored();
+        }
+        if let Some(claim) = claim {
+            claim.finish(written.is_ok());
+        }
+        written.is_ok()
+    });
+    match writing.await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        _ => answer::error(
             StatusCode::SERVICE_UNAVAILABLE,
             "not_stored",
             "The result was not stored.",
-        );
+        ),
     }
-    StatusCode::NO_CONTENT.into_response()
+}
+
+fn details(caller: Option<&Caller>, check: Option<&Check>) -> CheckDetails {
+    let (Some(caller), Some(check)) = (caller, check) else {
+        return CheckDetails::default();
+    };
+    let moved = check.moved();
+    CheckDetails {
+        test_id: Some(caller.jti),
+        brand: Some(caller.iss.clone()),
+        subscriber: caller.sub.clone(),
+        download_bytes: Some(moved.download),
+        upload_bytes: Some(moved.upload),
+        started_at: Some(check.started_at()),
+    }
 }
 
 async fn read_body(headers: &HeaderMap, body: Body) -> std::result::Result<Bytes, Response> {
@@ -218,6 +252,41 @@ mod tests {
             download_mbps: 48.21,
             upload_mbps: 11.07,
         }
+    }
+
+    #[tokio::test]
+    async fn the_details_of_a_check_are_the_tokens_and_the_bytes_it_moved() {
+        use crate::checks::{Checks, Limits};
+        use crate::metrics::Direction;
+
+        let caller = Caller {
+            jti: Uuid::from_u128(9),
+            iss: "brand-b".to_string(),
+            sub: Some("000000000".to_string()),
+            expires_at: std::time::SystemTime::now() + Duration::from_secs(300),
+        };
+        let wall = std::time::SystemTime::now();
+        let check = Checks::new(Limits::default(), Duration::ZERO).enter(
+            &caller,
+            wall,
+            tokio::time::Instant::now(),
+        );
+        let download = check.start(Direction::Download, Some(1000)).unwrap();
+        assert!(download.moved(400));
+        let upload = check.start(Direction::Upload, None).unwrap();
+        assert!(upload.moved(70));
+        assert_eq!(
+            details(Some(&caller), Some(&check)),
+            CheckDetails {
+                test_id: Some(caller.jti),
+                brand: Some("brand-b".to_string()),
+                subscriber: Some("000000000".to_string()),
+                download_bytes: Some(400),
+                upload_bytes: Some(70),
+                started_at: Some(OffsetDateTime::from(wall)),
+            }
+        );
+        assert_eq!(details(None, None), CheckDetails::default());
     }
 
     #[test]
