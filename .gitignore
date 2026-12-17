@@ -1,3 +1,2 @@
-/bin/
-/speed_test_service
+/target
 .env

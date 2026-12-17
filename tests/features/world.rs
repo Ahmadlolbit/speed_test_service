@@ -1,0 +1,259 @@
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener as StdListener};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use cucumber::World;
+use reqwest::header::HeaderMap;
+use serde_json::Value;
+use speed_test_service::app;
+use speed_test_service::log::Log;
+use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+pub const WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+pub type Outcome = Result<(), String>;
+
+#[derive(Debug, World)]
+#[world(init = Self::new)]
+pub struct Service {
+    pub settings: BTreeMap<String, String>,
+    pub bad_keys: Vec<String>,
+    pub addr: SocketAddr,
+    pub log: Captured,
+    pub exit_code: Option<u8>,
+    pub stopped_in: Option<Duration>,
+    pub answer: Option<Answer>,
+    pub held_port: Option<StdListener>,
+    running: Option<Running>,
+}
+
+#[derive(Debug)]
+struct Running {
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<u8>,
+}
+
+#[derive(Debug)]
+pub struct Answer {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Service {
+    fn new() -> Service {
+        let addr = free_addr();
+        Service {
+            settings: BTreeMap::from([("HTTP_ADDR".to_string(), addr.to_string())]),
+            bad_keys: Vec::new(),
+            addr,
+            log: Captured::default(),
+            exit_code: None,
+            stopped_in: None,
+            answer: None,
+            held_port: None,
+            running: None,
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: &str) {
+        self.settings.insert(key.to_string(), value.to_string());
+    }
+
+    pub fn start(&mut self) {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let vars = self.settings.clone().into_iter().collect();
+        let log = Log::new(self.log.clone());
+        let task = tokio::spawn(app::run(vars, log, async move {
+            let _ = stopped.await;
+        }));
+        self.running = Some(Running {
+            stop: Some(stop),
+            task,
+        });
+    }
+
+    pub async fn runs(&mut self) -> Outcome {
+        self.start();
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            if self.has_ended() {
+                self.collect_exit().await?;
+                return Err(format!(
+                    "the service stopped with code {:?}: {}",
+                    self.exit_code,
+                    self.log.text()
+                ));
+            }
+            if self.serving().await {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err("the service did not start".to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    pub async fn serving(&self) -> bool {
+        matches!(
+            tokio::time::timeout(Duration::from_millis(100), TcpStream::connect(self.addr)).await,
+            Ok(Ok(_))
+        )
+    }
+
+    fn has_ended(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|running| running.task.is_finished())
+    }
+
+    async fn collect_exit(&mut self) -> Outcome {
+        let Some(running) = self.running.as_mut() else {
+            return Ok(());
+        };
+        let code = (&mut running.task)
+            .await
+            .map_err(|error| format!("the service panicked: {error}"))?;
+        self.exit_code = Some(code);
+        self.running = None;
+        Ok(())
+    }
+
+    pub async fn stop(&mut self) -> Outcome {
+        let Some(running) = self.running.as_mut() else {
+            return Ok(());
+        };
+        let started = Instant::now();
+        if let Some(stop) = running.stop.take() {
+            let _ = stop.send(());
+        }
+        match tokio::time::timeout(WAIT_LIMIT, &mut running.task).await {
+            Ok(Ok(code)) => {
+                self.exit_code = Some(code);
+                self.stopped_in = Some(started.elapsed());
+                self.running = None;
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                self.running = None;
+                Err(format!("the service panicked: {error}"))
+            }
+            Err(_) => {
+                running.task.abort();
+                self.running = None;
+                Err("the service did not shut down".to_string())
+            }
+        }
+    }
+
+    pub async fn wait_for_exit(&mut self, refuse_serving: bool) -> Outcome {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while self.running.is_some() {
+            if self.has_ended() {
+                return self.collect_exit().await;
+            }
+            if refuse_serving && self.serving().await {
+                return Err(format!("the service started and serves on {}", self.addr));
+            }
+            if Instant::now() > deadline {
+                return Err("the service did not stop".to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Outcome {
+        let client = reqwest::Client::builder()
+            .http1_only()
+            .http1_title_case_headers()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(WAIT_LIMIT)
+            .build()
+            .map_err(|error| error.to_string())?;
+        let method =
+            reqwest::Method::from_bytes(method.as_bytes()).map_err(|error| error.to_string())?;
+        let mut request = client.request(method, format!("http://{}{path}", self.addr));
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        if !body.is_empty() {
+            request = request.body(body);
+        }
+        let response = request.send().await.map_err(|error| error.to_string())?;
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|error| error.to_string())?
+            .to_vec();
+        self.answer = Some(Answer {
+            status,
+            headers,
+            body,
+        });
+        Ok(())
+    }
+
+    pub fn answer(&self) -> Result<&Answer, String> {
+        self.answer
+            .as_ref()
+            .ok_or_else(|| "no answer has arrived".to_string())
+    }
+
+    pub fn hold_port(&mut self) -> Outcome {
+        let listener = StdListener::bind(self.addr).map_err(|error| error.to_string())?;
+        self.held_port = Some(listener);
+        Ok(())
+    }
+}
+
+impl Captured {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|error| error.into_inner()))
+            .into_owned()
+    }
+
+    pub fn lines(&self) -> Vec<Value> {
+        self.text()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+}
+
+impl Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn free_addr() -> SocketAddr {
+    StdListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port on 127.0.0.1")
+}
