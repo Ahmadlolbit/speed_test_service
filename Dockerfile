@@ -8,8 +8,9 @@ RUN rustup toolchain install --no-self-update
 
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked --config profile.release.strip=true \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    find Cargo.toml Cargo.lock rust-toolchain.toml src migrations -exec touch {} + \
+    && cargo build --release --locked --config profile.release.strip=true \
     && cp target/release/speed_test_service /speed_test_service
 
 FROM gcr.io/distroless/static-debian13:nonroot
