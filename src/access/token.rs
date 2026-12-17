@@ -6,6 +6,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::config::DEV_ISSUER;
+
 use super::Refusal;
 
 pub const MAX_TOKEN_BYTES: usize = 4096;
@@ -22,6 +24,7 @@ pub struct Caller {
 #[derive(Clone, Debug)]
 pub struct Verifier {
     keys: Vec<VerifyingKey>,
+    dev_key: Option<VerifyingKey>,
     issuers: Vec<String>,
     audience: String,
     leeway: Duration,
@@ -36,10 +39,16 @@ impl Verifier {
     ) -> Verifier {
         Verifier {
             keys,
+            dev_key: None,
             issuers,
             audience,
             leeway,
         }
+    }
+
+    pub fn with_dev_key(mut self, dev_key: VerifyingKey) -> Verifier {
+        self.dev_key = Some(dev_key);
+        self
     }
 
     pub fn verify(&self, token: &str, now: SystemTime) -> Result<Caller, Refusal> {
@@ -62,18 +71,24 @@ impl Verifier {
         }
         let signature = Signature::from_slice(&signature).map_err(|_| Refusal::Signature)?;
         let signed = &token[..token.len() - parts[2].len() - 1];
-        if !self
-            .keys
-            .iter()
-            .any(|key| key.verify_strict(signed.as_bytes(), &signature).is_ok())
-        {
+        let signs = |key: &VerifyingKey| key.verify_strict(signed.as_bytes(), &signature).is_ok();
+        let by_dev_key = if self.keys.iter().any(signs) {
+            false
+        } else if self.dev_key.as_ref().is_some_and(signs) {
+            true
+        } else {
             return Err(Refusal::Signature);
-        }
+        };
         let claims = object(payload)?;
-        self.caller(&claims, seconds_since_epoch(now))
+        self.caller(&claims, seconds_since_epoch(now), by_dev_key)
     }
 
-    fn caller(&self, claims: &Map<String, Value>, now: f64) -> Result<Caller, Refusal> {
+    fn caller(
+        &self,
+        claims: &Map<String, Value>,
+        now: f64,
+        by_dev_key: bool,
+    ) -> Result<Caller, Refusal> {
         let leeway = self.leeway.as_secs_f64();
         let exp = claims
             .get("exp")
@@ -106,7 +121,12 @@ impl Verifier {
             .and_then(Value::as_str)
             .ok_or(Refusal::Issuer)?
             .to_string();
-        if !self.issuers.is_empty() && !self.issuers.contains(&iss) {
+        let allowed = if by_dev_key {
+            iss == DEV_ISSUER
+        } else {
+            iss != DEV_ISSUER && (self.issuers.is_empty() || self.issuers.contains(&iss))
+        };
+        if !allowed {
             return Err(Refusal::Issuer);
         }
         let jti = claims
@@ -567,5 +587,58 @@ pub mod tests {
         let brand_b = sign(&signing_key(1), &eddsa(), &other);
         assert_eq!(listed.verify(&brand_b, at(NOW)), Err(Refusal::Issuer));
         assert!(check(&brand_b).is_ok());
+    }
+
+    #[test]
+    fn only_the_dev_key_signs_the_dev_issuer_and_it_signs_nothing_else() {
+        let verifier = Verifier::new(
+            vec![signing_key(1).verifying_key()],
+            vec!["brand-a".to_string()],
+            "speed-test".to_string(),
+            Duration::from_secs(10),
+        )
+        .with_dev_key(signing_key(5).verifying_key());
+        let mut dev = claims();
+        dev["iss"] = json!("dev");
+        dev["sub"] = json!("dev");
+
+        let by_dev_key = sign(&signing_key(5), &eddsa(), &dev);
+        assert_eq!(verifier.verify(&by_dev_key, at(NOW)).unwrap().iss, "dev");
+
+        let dev_key_as_brand = sign(&signing_key(5), &eddsa(), &claims());
+        assert_eq!(
+            verifier.verify(&dev_key_as_brand, at(NOW)),
+            Err(Refusal::Issuer)
+        );
+
+        let listed_key_as_dev = sign(&signing_key(1), &eddsa(), &dev);
+        assert_eq!(
+            verifier.verify(&listed_key_as_dev, at(NOW)),
+            Err(Refusal::Issuer)
+        );
+
+        let open_list = Verifier::new(
+            vec![signing_key(1).verifying_key()],
+            Vec::new(),
+            "speed-test".to_string(),
+            Duration::from_secs(10),
+        );
+        assert_eq!(
+            open_list.verify(&listed_key_as_dev, at(NOW)),
+            Err(Refusal::Issuer)
+        );
+    }
+
+    #[test]
+    fn a_dev_key_alone_takes_only_dev_tokens() {
+        let verifier = Verifier::new(
+            Vec::new(),
+            Vec::new(),
+            "speed-test".to_string(),
+            Duration::from_secs(10),
+        )
+        .with_dev_key(signing_key(5).verifying_key());
+        let token = sign(&signing_key(1), &eddsa(), &claims());
+        assert_eq!(verifier.verify(&token, at(NOW)), Err(Refusal::Signature));
     }
 }

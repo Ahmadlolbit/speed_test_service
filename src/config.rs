@@ -24,6 +24,7 @@ pub fn vars_from_os(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Var
         .collect()
 }
 
+pub const DEV_ISSUER: &str = "dev";
 const MEBIBYTE: u64 = 1_048_576;
 const DEFAULT_FILE_SIZES_MB: [u64; 10] = [1, 5, 10, 25, 50, 100, 200, 300, 500, 1024];
 const LOCATION_PREFIX: &str = "SERVER_LOCATION_";
@@ -387,7 +388,13 @@ fn public_keys(raw: &str) -> Result<Vec<VerifyingKey>, String> {
 }
 
 fn issuers(raw: &str) -> Result<Vec<String>, String> {
-    Ok(entries(raw)?.into_iter().map(str::to_string).collect())
+    let issuers = entries(raw)?;
+    if issuers.contains(&DEV_ISSUER) {
+        return Err(format!(
+            "{DEV_ISSUER} is kept for the tokens of the dev token route"
+        ));
+    }
+    Ok(issuers.into_iter().map(str::to_string).collect())
 }
 
 fn whole_number(raw: &str) -> Result<u64, String> {
@@ -454,6 +461,10 @@ fn dev_token_url(raw: &str) -> Result<String, String> {
         .strip_prefix("http://")
         .or_else(|| lower.strip_prefix("https://"));
     let trimmed = raw.trim_end_matches('/');
+    let authority = rest.map_or("", |rest| rest.split(['/', '?', '#']).next().unwrap_or(""));
+    if authority.contains('@') {
+        return Err("must not hold a login".to_string());
+    }
     match rest {
         Some(rest)
             if !rest.trim_end_matches('/').is_empty()
@@ -968,6 +979,37 @@ mod tests {
         assert_eq!(
             problem(&[("TOKEN_ISSUERS", "brand-a,")]),
             "TOKEN_ISSUERS: must be a comma list without empty entries"
+        );
+    }
+
+    #[test]
+    fn token_issuers_may_not_list_the_dev_issuer() {
+        assert_eq!(
+            problem(&[("TOKEN_ISSUERS", "brand-a, dev")]),
+            "TOKEN_ISSUERS: dev is kept for the tokens of the dev token route"
+        );
+        assert_eq!(
+            loaded(&[("TOKEN_ISSUERS", "brand-a,dev-2,Dev")]).token_issuers,
+            vec!["brand-a", "dev-2", "Dev"]
+        );
+    }
+
+    #[test]
+    fn dev_token_url_may_not_hold_a_login() {
+        for raw in [
+            "https://user:pw@speedtest.example.com",
+            "https://user@speedtest.example.com/base",
+            "http://@127.0.0.1:8080",
+        ] {
+            let problem = problem(&[("DEV_TOKEN_URL", raw)]);
+            assert_eq!(problem, "DEV_TOKEN_URL: must not hold a login", "{raw}");
+            assert!(!problem.contains("pw"));
+        }
+        assert_eq!(
+            loaded(&[("DEV_TOKEN_URL", "https://speedtest.example.com/a@b")])
+                .dev_token_url
+                .as_deref(),
+            Some("https://speedtest.example.com/a@b")
         );
     }
 

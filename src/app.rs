@@ -7,6 +7,7 @@ use hyper::body::Incoming;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use crate::access::dev::DevTokens;
 use crate::access::{self, Access};
 use crate::answer;
 use crate::call;
@@ -64,17 +65,30 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
 }
 
 fn router(context: &Context) -> Router {
-    let open = Router::new().merge(health::routes());
-    let protected = Router::new()
-        .merge(measuring::routes(context))
-        .route_layer(axum::middleware::from_fn_with_state(
-            Access::from_context(context),
+    let dev = DevTokens::from_context(context);
+    let mut open = Router::new().merge(health::routes());
+    if let Some(dev) = &dev {
+        let mut route = access::dev::routes(dev.clone());
+        if let Some(login) = Access::login_only(context) {
+            route = route.route_layer(axum::middleware::from_fn_with_state(login, access::guard));
+        }
+        open = open.merge(called(context, route));
+    }
+    let protected = Router::new().merge(measuring::routes(context)).route_layer(
+        axum::middleware::from_fn_with_state(
+            Access::from_context(context, dev.as_ref()),
             access::guard,
-        ))
+        ),
+    );
+    open.merge(called(context, protected))
+        .fallback(answer::not_found)
+}
+
+fn called(context: &Context, routes: Router) -> Router {
+    routes
         .route_layer(axum::middleware::from_fn_with_state(
             context.log.clone(),
             call::record,
         ))
-        .method_not_allowed_fallback(answer::method_not_allowed);
-    open.merge(protected).fallback(answer::not_found)
+        .method_not_allowed_fallback(answer::method_not_allowed)
 }

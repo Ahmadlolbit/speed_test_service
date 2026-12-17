@@ -167,3 +167,64 @@ pub fn now() -> u64 {
         .map(|since| since.as_secs())
         .unwrap_or(0)
 }
+
+#[when(regex = r"^(GET|HEAD|POST) (\S+) arrives with the token of the last answer$")]
+async fn arrives_with_the_token_of_the_last_answer(
+    service: &mut Service,
+    method: String,
+    path: String,
+) -> Outcome {
+    let answer: Value = serde_json::from_slice(&service.answer()?.body)
+        .map_err(|error| format!("the last answer is not JSON: {error}"))?;
+    let token = answer["data"]["token"]
+        .as_str()
+        .ok_or_else(|| format!("the last answer has no token: {answer}"))?
+        .to_string();
+    send_with_token(service, &method, &path, token).await
+}
+
+#[when(regex = r"^(GET|HEAD|POST) (\S+) arrives with a token of the test key for the dev issuer$")]
+async fn arrives_with_a_test_key_token_for_dev(
+    service: &mut Service,
+    method: String,
+    path: String,
+) -> Outcome {
+    let mut claims = claims(now() + 300);
+    claims["iss"] = json!("dev");
+    send_with_token(service, &method, &path, token(&TEST_KEY, claims)).await
+}
+
+#[then(regex = r#"^the field (\S+) of the answer is "(.*)"$"#)]
+fn the_field_of_the_answer_is(service: &mut Service, pointer: String, want: String) -> Outcome {
+    let answer: Value = serde_json::from_slice(&service.answer()?.body)
+        .map_err(|error| format!("the answer is not JSON: {error}"))?;
+    match answer.pointer(&pointer).and_then(Value::as_str) {
+        Some(got) if got == want => Ok(()),
+        got => Err(format!(
+            "the field {pointer} is {got:?}, want {want:?}: {answer}"
+        )),
+    }
+}
+
+#[then(regex = r"^the token of the answer was signed for the dev issuer$")]
+fn the_token_of_the_answer_is_for_dev(service: &mut Service) -> Outcome {
+    let answer: Value = serde_json::from_slice(&service.answer()?.body)
+        .map_err(|error| format!("the answer is not JSON: {error}"))?;
+    let token = answer["data"]["token"].as_str().unwrap_or_default();
+    let payload = token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+        .and_then(|payload| serde_json::from_slice::<Value>(&payload).ok())
+        .ok_or_else(|| format!("the token has no payload: {token}"))?;
+    let lifetime = payload["exp"].as_u64().unwrap_or(0) - payload["iat"].as_u64().unwrap_or(0);
+    if payload["iss"] == "dev"
+        && payload["sub"] == "dev"
+        && payload["aud"] == "speed-test"
+        && lifetime == 300
+    {
+        Ok(())
+    } else {
+        Err(format!("the token holds {payload}"))
+    }
+}

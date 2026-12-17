@@ -1,3 +1,4 @@
+pub mod dev;
 pub mod login;
 pub mod token;
 
@@ -15,6 +16,7 @@ use crate::app::Context;
 use crate::call::short_path;
 use crate::log::Log;
 
+use self::dev::DevTokens;
 use self::login::Login;
 use self::token::Verifier;
 
@@ -64,17 +66,19 @@ impl Refusal {
 }
 
 impl Access {
-    pub fn from_context(context: &Context) -> Access {
+    pub fn from_context(context: &Context, dev: Option<&DevTokens>) -> Access {
         let config = &context.config;
         let login = config.basic_auth.as_ref().map(Login::new);
-        let tokens = (!config.token_public_keys.is_empty()).then(|| {
-            Verifier::new(
-                config.token_public_keys.clone(),
-                config.token_issuers.clone(),
-                config.token_audience.clone(),
-                config.token_leeway,
-            )
-        });
+        let verifier = Verifier::new(
+            config.token_public_keys.clone(),
+            config.token_issuers.clone(),
+            config.token_audience.clone(),
+            config.token_leeway,
+        );
+        let tokens = match dev {
+            Some(dev) => Some(verifier.with_dev_key(dev.verifying_key())),
+            None => (!config.token_public_keys.is_empty()).then_some(verifier),
+        };
         if login.is_none() && tokens.is_none() {
             context.log.warn(
                 "access is open: no token key, no dev token route and no login are set, so anyone who reaches the server may use it",
@@ -86,6 +90,15 @@ impl Access {
             tokens,
             log: context.log.clone(),
         }))
+    }
+
+    pub fn login_only(context: &Context) -> Option<Access> {
+        let login = context.config.basic_auth.as_ref().map(Login::new)?;
+        Some(Access(Arc::new(Doors {
+            login: Some(login),
+            tokens: None,
+            log: context.log.clone(),
+        })))
     }
 
     fn check(&self, headers: &HeaderMap, now: SystemTime) -> Result<Entry, Refusal> {
@@ -206,7 +219,7 @@ mod tests {
                 }),
             )
             .route_layer(axum::middleware::from_fn_with_state(
-                Access::from_context(context),
+                Access::from_context(context, None),
                 guard,
             ));
         let mut request = Request::get("/seen");
