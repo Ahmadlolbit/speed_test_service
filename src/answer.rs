@@ -50,6 +50,10 @@ pub async fn not_found(method: Method, uri: Uri) -> Response {
     plain_error(StatusCode::NOT_FOUND, "404 page not found")
 }
 
+pub async fn method_not_allowed() -> StatusCode {
+    StatusCode::METHOD_NOT_ALLOWED
+}
+
 pub fn finish(response: Response) -> Response {
     if response.status() != StatusCode::METHOD_NOT_ALLOWED
         || response.headers().contains_key(header::CONTENT_TYPE)

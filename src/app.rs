@@ -8,6 +8,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use crate::answer;
+use crate::call;
 use crate::config::{Config, Vars};
 use crate::health;
 use crate::log::Log;
@@ -62,6 +63,12 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
 
 fn router(context: &Context) -> Router {
     let open = Router::new().merge(health::routes());
-    let protected = Router::new().merge(measuring::routes(context));
+    let protected = Router::new()
+        .merge(measuring::routes(context))
+        .route_layer(axum::middleware::from_fn_with_state(
+            context.log.clone(),
+            call::record,
+        ))
+        .method_not_allowed_fallback(answer::method_not_allowed);
     open.merge(protected).fallback(answer::not_found)
 }

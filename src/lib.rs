@@ -2,6 +2,7 @@
 
 pub mod answer;
 pub mod app;
+pub mod call;
 pub mod config;
 pub mod health;
 pub mod log;
