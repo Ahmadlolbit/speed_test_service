@@ -292,4 +292,31 @@ mod tests {
         let (status, _) = caller_seen(&login, Some("Bearer a.b.c".to_string())).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+
+    const BACKEND_PUBLIC_KEY: &str = "359xOoSX6fGK//2AvuFu0uapzzXHH/cZkLWT585LTP4=";
+    const BACKEND_TOKEN: &str = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJicmFuZC1hIiwiYXVkIjoic3BlZWQtdGVzdCIsInN1YiI6IjAwMDAwMDAwMCIsImp0aSI6IjU0YTBlNmE2LWI5ZGUtNGNjZS1hMmEyLTkxZTNhMTU3NWU5NSIsImlhdCI6MTc5NzQ5MjcxOCwiZXhwIjo0MTAyNDQ0ODAwfQ.hZnfZBUo3F1G8TRZTxAR8krJGlr8QKthBAJTuAOyxo57lJ4JlurkwyAsimMIhuY1ppuaLw5xba02wOaGcyTvCw";
+
+    #[tokio::test]
+    async fn a_token_made_by_the_backends_own_code_is_taken() {
+        let context = context(&[
+            ("TOKEN_PUBLIC_KEYS", BACKEND_PUBLIC_KEY),
+            ("TOKEN_ISSUERS", "brand-a,brand-b"),
+        ]);
+        let (status, seen) = caller_seen(&context, Some(format!("Bearer {BACKEND_TOKEN}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            seen,
+            format!(
+                "54a0e6a6-b9de-4cce-a2a2-91e3a1575e95 brand-a Some(\"000000000\") {:?}",
+                UNIX_EPOCH + Duration::from_secs(4_102_444_800)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn the_backends_token_needs_the_backends_key() {
+        let context = context(&[("TOKEN_PUBLIC_KEYS", &key())]);
+        let (status, _) = caller_seen(&context, Some(format!("Bearer {BACKEND_TOKEN}"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
 }
