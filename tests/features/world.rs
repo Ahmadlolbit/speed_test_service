@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener as StdListener};
 use std::sync::{Arc, Mutex};
@@ -11,11 +11,13 @@ use speed_test_service::app;
 use speed_test_service::log::Log;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, oneshot};
 use tokio::task::JoinHandle;
 
 pub const WAIT_LIMIT: Duration = Duration::from_secs(30);
 const SMALL_WINDOW: u32 = 16 << 10;
+const START_TRIES: usize = 5;
+const PORT_IN_USE: &str = "already in use";
 
 pub type Outcome = Result<(), String>;
 
@@ -32,7 +34,14 @@ pub struct Service {
     pub connection: Option<Connection>,
     pub held_port: Option<StdListener>,
     pub download: Option<JoinHandle<Result<u64, String>>>,
+    pub turn: Option<Turn>,
     running: Option<Running>,
+}
+
+#[derive(Debug)]
+pub enum Turn {
+    Shared { _guard: OwnedRwLockReadGuard<()> },
+    Alone { _guard: OwnedRwLockWriteGuard<()> },
 }
 
 #[derive(Debug)]
@@ -55,6 +64,7 @@ pub struct Captured(Arc<Mutex<Vec<u8>>>);
 pub struct Connection {
     stream: TcpStream,
     buffer: Vec<u8>,
+    methods: VecDeque<String>,
     pub last: Option<RawAnswer>,
 }
 
@@ -79,6 +89,7 @@ impl Service {
             connection: None,
             held_port: None,
             download: None,
+            turn: None,
             running: None,
         }
     }
@@ -101,25 +112,47 @@ impl Service {
     }
 
     pub async fn runs(&mut self) -> Outcome {
-        self.start();
-        let deadline = Instant::now() + WAIT_LIMIT;
-        loop {
-            if self.has_ended() {
-                self.collect_exit().await?;
-                return Err(format!(
-                    "the service stopped with code {:?}: {}",
-                    self.exit_code,
-                    self.log.text()
-                ));
+        for _ in 0..START_TRIES {
+            self.start();
+            let deadline = Instant::now() + WAIT_LIMIT;
+            loop {
+                if self.has_ended() {
+                    self.collect_exit().await?;
+                    if self.held_port.is_none() && self.log.text().contains(PORT_IN_USE) {
+                        self.move_to_a_new_port();
+                        break;
+                    }
+                    return Err(format!(
+                        "the service stopped with code {:?}: {}",
+                        self.exit_code,
+                        self.log.text()
+                    ));
+                }
+                if self.started() && self.serving().await {
+                    return Ok(());
+                }
+                if Instant::now() > deadline {
+                    return Err("the service did not start".to_string());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            if self.serving().await {
-                return Ok(());
-            }
-            if Instant::now() > deadline {
-                return Err("the service did not start".to_string());
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        Err(format!("every port tried was in use: {}", self.log.text()))
+    }
+
+    fn started(&self) -> bool {
+        let quiet = self
+            .settings
+            .get("LOG_LEVEL")
+            .is_some_and(|level| matches!(level.to_ascii_lowercase().as_str(), "warn" | "error"));
+        quiet || self.log.text().contains("starting http server")
+    }
+
+    fn move_to_a_new_port(&mut self) {
+        self.addr = free_addr();
+        self.set("HTTP_ADDR", &self.addr.to_string());
+        self.log = Captured::default();
+        self.exit_code = None;
     }
 
     pub async fn serving(&self) -> bool {
@@ -244,6 +277,7 @@ impl Service {
         self.connection = Some(Connection {
             stream,
             buffer: Vec::new(),
+            methods: VecDeque::new(),
             last: None,
         });
         Ok(())
@@ -266,6 +300,7 @@ impl Service {
         self.connection = Some(Connection {
             stream,
             buffer: Vec::new(),
+            methods: VecDeque::new(),
             last: None,
         });
         Ok(())
@@ -324,6 +359,7 @@ impl Connection {
     }
 
     pub async fn send(&mut self, bytes: &[u8]) -> Outcome {
+        self.note_requests(bytes);
         self.stream
             .write_all(bytes)
             .await
@@ -342,31 +378,107 @@ impl Connection {
         }
     }
 
+    fn note_requests(&mut self, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        for line in text.split("\r\n") {
+            let mut parts = line.split(' ');
+            if let (Some(method), Some(_), Some(version), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+                && version.starts_with("HTTP/")
+                && !method.is_empty()
+                && method.bytes().all(|byte| byte.is_ascii_uppercase())
+            {
+                self.methods.push_back(method.to_string());
+            }
+        }
+    }
+
+    async fn fill(&mut self, wanted: usize, deadline: Instant, what: &str) -> Outcome {
+        while self.buffer.len() < wanted {
+            match self
+                .read_some(deadline.saturating_duration_since(Instant::now()))
+                .await
+            {
+                Read::Bytes => {}
+                Read::Closed => return Err(format!("the connection closed {what}")),
+                Read::TimedOut => return Err(format!("nothing more arrived {what}")),
+            }
+        }
+        Ok(())
+    }
+
+    async fn line_end(&mut self, from: usize, deadline: Instant) -> Result<usize, String> {
+        loop {
+            if let Some(end) = find(&self.buffer[from..], b"\r\n") {
+                return Ok(from + end);
+            }
+            let wanted = self.buffer.len() + 1;
+            self.fill(wanted, deadline, "inside a chunked body").await?;
+        }
+    }
+
+    async fn chunked_body(
+        &mut self,
+        start: usize,
+        deadline: Instant,
+    ) -> Result<(Vec<u8>, usize), String> {
+        let mut body = Vec::new();
+        let mut at = start;
+        loop {
+            let end = self.line_end(at, deadline).await?;
+            let size_text = String::from_utf8_lossy(&self.buffer[at..end]).into_owned();
+            let size_text = size_text.split(';').next().unwrap_or_default().trim();
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| format!("the chunk size {size_text:?} is not a number"))?;
+            at = end + 2;
+            if size == 0 {
+                loop {
+                    let end = self.line_end(at, deadline).await?;
+                    let empty = end == at;
+                    at = end + 2;
+                    if empty {
+                        return Ok((body, at));
+                    }
+                }
+            }
+            self.fill(at + size + 2, deadline, "inside a chunk").await?;
+            body.extend_from_slice(&self.buffer[at..at + size]);
+            at += size + 2;
+        }
+    }
+
     pub async fn read_answer(&mut self) -> Outcome {
         let deadline = Instant::now() + WAIT_LIMIT;
         loop {
             if let Some(end) = find(&self.buffer, b"\r\n\r\n") {
                 let head = String::from_utf8_lossy(&self.buffer[..end]).into_owned();
-                let total = end + 4 + content_length(&head);
-                while self.buffer.len() < total {
-                    match self
-                        .read_some(deadline.saturating_duration_since(Instant::now()))
-                        .await
-                    {
-                        Read::Bytes => {}
-                        Read::Closed => {
-                            return Err("the connection closed inside the body".to_string());
-                        }
-                        Read::TimedOut => return Err("the body did not arrive".to_string()),
-                    }
-                }
-                let body = self.buffer[end + 4..total].to_vec();
-                self.buffer.drain(..total);
-                let status = head
+                let status: u16 = head
                     .split(' ')
                     .nth(1)
                     .and_then(|status| status.parse().ok())
                     .ok_or_else(|| format!("the answer has no status: {head}"))?;
+                let method = if (100..200).contains(&status) {
+                    None
+                } else {
+                    self.methods.pop_front()
+                };
+                let start = end + 4;
+                let bodiless = method.as_deref() == Some("HEAD")
+                    || (100..200).contains(&status)
+                    || status == 204
+                    || status == 304;
+                let (body, total) = if bodiless {
+                    (Vec::new(), start)
+                } else if header_value(&head, "transfer-encoding")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("chunked"))
+                {
+                    self.chunked_body(start, deadline).await?
+                } else {
+                    let total = start + content_length(&head);
+                    self.fill(total, deadline, "inside the body").await?;
+                    (self.buffer[start..total].to_vec(), total)
+                };
+                self.buffer.drain(..total);
                 self.last = Some(RawAnswer { status, head, body });
                 return Ok(());
             }
@@ -441,11 +553,17 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn content_length(head: &str) -> usize {
-    head.lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.trim().parse().ok())
+    header_value(head, "content-length")
+        .and_then(|value| value.parse().ok())
         .unwrap_or(0)
+}
+
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find(|(got, _)| got.trim().eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
 }
 
 fn free_addr() -> SocketAddr {

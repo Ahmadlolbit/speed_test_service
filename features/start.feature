@@ -42,3 +42,11 @@ Feature: Start
     Given the setting LOG_LEVEL is "WARN"
     And the service runs
     Then the log does not say "starting http server"
+
+  Scenario: The log keeps lines at and above its level
+    Given the setting LOG_LEVEL is "WARN"
+    And the port of the service is taken
+    When the service starts
+    Then it stops
+    And the log has a line "exiting" at level ERROR
+    And the log does not say "level":"INFO"

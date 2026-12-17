@@ -42,11 +42,10 @@ fn the_answer_is(service: &mut Service, status: u16) -> Outcome {
 #[then(regex = r#"^the header (\S+) is "(.*)"$"#)]
 fn the_header_is(service: &mut Service, name: String, value: String) -> Outcome {
     let answer = service.answer()?;
-    let got = answer
-        .headers
-        .get(&name)
-        .map(|got| String::from_utf8_lossy(got.as_bytes()).into_owned())
-        .unwrap_or_default();
+    let Some(got) = answer.headers.get(&name) else {
+        return Err(format!("the answer has no header {name}, want {value:?}"));
+    };
+    let got = String::from_utf8_lossy(got.as_bytes()).into_owned();
     if got == value {
         Ok(())
     } else {
