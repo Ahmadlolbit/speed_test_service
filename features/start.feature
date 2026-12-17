@@ -42,6 +42,7 @@ Feature: Start
     Given the setting LOG_LEVEL is "WARN"
     And the service runs
     Then the log does not say "starting http server"
+    And the log says "access is open"
 
   Scenario: The log keeps lines at and above its level
     Given the setting LOG_LEVEL is "WARN"

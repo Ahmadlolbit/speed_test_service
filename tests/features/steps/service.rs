@@ -81,6 +81,23 @@ async fn it_ends_with_exit_code(service: &mut Service, code: u8) -> Outcome {
     Ok(())
 }
 
+#[then(regex = r#"^the "(\w+)" line names a path of (\d+) bytes$"#)]
+fn the_line_names_a_path_of(service: &mut Service, message: String, want: usize) -> Outcome {
+    let lines = service.log.lines();
+    let line = lines
+        .iter()
+        .find(|line| line["msg"] == message.as_str())
+        .ok_or_else(|| format!("the log has no {message:?} line"))?;
+    let got = line["path"].as_str().map_or(0, str::len);
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!(
+            "the {message:?} line names a path of {got} bytes, want {want}"
+        ))
+    }
+}
+
 #[then(regex = r#"^the log says "(.*)"$"#)]
 fn the_log_says(service: &mut Service, text: String) -> Outcome {
     let log = service.log.text();

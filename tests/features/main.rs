@@ -12,7 +12,7 @@ use tokio::sync::RwLock;
 
 use world::{Service, Turn};
 
-const ALONE: &[&str] = &["Connections", "Stalls"];
+const ALONE: &[&str] = &["Connections", "SDK", "Stalls"];
 
 static TURNS: LazyLock<Arc<RwLock<()>>> = LazyLock::new(|| Arc::new(RwLock::new(())));
 

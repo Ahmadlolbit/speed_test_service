@@ -35,6 +35,7 @@ pub struct Service {
     pub held_port: Option<StdListener>,
     pub download: Option<JoinHandle<Result<u64, String>>>,
     pub turn: Option<Turn>,
+    pub sdk_answers: Vec<crate::steps::sdk::SdkAnswer>,
     running: Option<Running>,
 }
 
@@ -90,6 +91,7 @@ impl Service {
             held_port: None,
             download: None,
             turn: None,
+            sdk_answers: Vec::new(),
             running: None,
         }
     }

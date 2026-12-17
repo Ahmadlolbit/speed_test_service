@@ -7,6 +7,7 @@ use hyper::body::Incoming;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use crate::access::{self, Access};
 use crate::answer;
 use crate::call;
 use crate::config::{Config, Vars};
@@ -39,6 +40,7 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
         log: log.clone(),
     };
     let addr = &context.config.http_addr;
+    let service = ServiceExt::<Request<Incoming>>::map_response(router(&context), answer::finish);
 
     let listener = server::bind(addr)
         .await
@@ -50,7 +52,7 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
     );
     server::serve(
         listener,
-        ServiceExt::<Request<Incoming>>::map_response(router(&context), answer::finish),
+        service,
         server::Timeouts::from_config(&context.config),
         stop,
         log,
@@ -65,6 +67,10 @@ fn router(context: &Context) -> Router {
     let open = Router::new().merge(health::routes());
     let protected = Router::new()
         .merge(measuring::routes(context))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Access::from_context(context),
+            access::guard,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             context.log.clone(),
             call::record,
