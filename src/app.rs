@@ -16,6 +16,7 @@ use crate::health;
 use crate::info;
 use crate::log::Log;
 use crate::measuring;
+use crate::results;
 use crate::server;
 
 #[derive(Clone, Debug)]
@@ -78,6 +79,7 @@ fn router(context: &Context) -> Router {
     let protected = Router::new()
         .merge(measuring::routes(context))
         .merge(info::routes(context))
+        .merge(results::routes(context))
         .route_layer(axum::middleware::from_fn_with_state(
             Access::from_context(context, dev.as_ref()),
             access::guard,
