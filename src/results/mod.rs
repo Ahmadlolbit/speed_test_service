@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::access::Caller;
 use crate::answer;
 use crate::app::Context;
-use crate::checks::Check;
+use crate::checks::{Check, Unclaimed};
 use crate::client_ip;
 use crate::config::Config;
 use crate::log::Log;
@@ -89,28 +89,27 @@ async fn take(
     };
     let caller = parts.extensions.get::<Caller>();
     let check = parts.extensions.get::<Check>();
+    let Some(store) = results.store.clone() else {
+        if let Some(Err(unclaimed)) = check.map(Check::keep_result) {
+            return unclaimed_answer(unclaimed);
+        }
+        let result = entry(&results, report, caller, check, &parts.headers, peer.ip());
+        log_result(&results.log, &result);
+        results
+            .metrics
+            .result(result.check.brand.as_deref(), &result.report);
+        return StatusCode::NO_CONTENT.into_response();
+    };
     let claim = match check.map(Check::claim_result) {
         None => None,
-        Some(Some(claim)) => Some(claim),
-        Some(None) => return StatusCode::NO_CONTENT.into_response(),
+        Some(Ok(claim)) => Some(claim),
+        Some(Err(unclaimed)) => return unclaimed_answer(unclaimed),
     };
-    let result = Entry {
-        report,
-        check: details(caller, check),
-        ip: client_ip::find(peer.ip(), &parts.headers, &results.config.trusted_proxies),
-        user_agent: user_agent(&parts.headers),
-        server: results.config.server_id.clone(),
-    };
+    let result = entry(&results, report, caller, check, &parts.headers, peer.ip());
     log_result(&results.log, &result);
     results
         .metrics
         .result(result.check.brand.as_deref(), &result.report);
-    let Some(store) = results.store.clone() else {
-        if let Some(claim) = claim {
-            claim.finish(true);
-        }
-        return StatusCode::NO_CONTENT.into_response();
-    };
     let writing = tokio::spawn(async move {
         let written = store.insert(&result).await;
         if let Err(error) = &written {
@@ -127,12 +126,40 @@ async fn take(
     });
     match writing.await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        _ => answer::error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "not_stored",
-            "The result was not stored.",
-        ),
+        _ => not_stored(),
     }
+}
+
+fn entry(
+    results: &Results,
+    report: Report,
+    caller: Option<&Caller>,
+    check: Option<&Check>,
+    headers: &HeaderMap,
+    peer: IpAddr,
+) -> Entry {
+    Entry {
+        report,
+        check: details(caller, check),
+        ip: client_ip::find(peer, headers, &results.config.trusted_proxies),
+        user_agent: user_agent(headers),
+        server: results.config.server_id.clone(),
+    }
+}
+
+fn unclaimed_answer(unclaimed: Unclaimed) -> Response {
+    match unclaimed {
+        Unclaimed::Kept => StatusCode::NO_CONTENT.into_response(),
+        Unclaimed::BeingWritten => not_stored(),
+    }
+}
+
+fn not_stored() -> Response {
+    answer::error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "not_stored",
+        "The result was not stored.",
+    )
 }
 
 fn details(caller: Option<&Caller>, check: Option<&Check>) -> CheckDetails {

@@ -66,6 +66,12 @@ enum Taking {
     Done,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unclaimed {
+    BeingWritten,
+    Kept,
+}
+
 #[derive(Debug)]
 pub struct Claim {
     check: Check,
@@ -190,16 +196,31 @@ impl Check {
         })
     }
 
-    pub fn claim_result(&self) -> Option<Claim> {
+    pub fn keep_result(&self) -> Result<(), Unclaimed> {
         let mut usage = lock(&self.0.usage);
-        if usage.result != Taking::Open {
-            return None;
+        match usage.result {
+            Taking::Busy => Err(Unclaimed::BeingWritten),
+            Taking::Done => Err(Unclaimed::Kept),
+            Taking::Open => {
+                usage.result = Taking::Done;
+                Ok(())
+            }
         }
-        usage.result = Taking::Busy;
-        Some(Claim {
-            check: self.clone(),
-            finished: false,
-        })
+    }
+
+    pub fn claim_result(&self) -> Result<Claim, Unclaimed> {
+        let mut usage = lock(&self.0.usage);
+        match usage.result {
+            Taking::Busy => Err(Unclaimed::BeingWritten),
+            Taking::Done => Err(Unclaimed::Kept),
+            Taking::Open => {
+                usage.result = Taking::Busy;
+                Ok(Claim {
+                    check: self.clone(),
+                    finished: false,
+                })
+            }
+        }
     }
 
     pub fn started_at(&self) -> OffsetDateTime {
@@ -540,21 +561,35 @@ mod tests {
         let checks = checks(Limits::default());
         let check = checks.enter(&caller(1), wall(), Instant::now());
         let claim = check.claim_result().unwrap();
-        assert!(check.claim_result().is_none());
+        assert_eq!(check.claim_result().unwrap_err(), Unclaimed::BeingWritten);
         claim.finish(true);
-        assert!(check.claim_result().is_none());
-        assert!(
+        assert_eq!(check.claim_result().unwrap_err(), Unclaimed::Kept);
+        assert_eq!(
             checks
                 .enter(&caller(1), wall(), Instant::now())
                 .claim_result()
-                .is_none()
+                .unwrap_err(),
+            Unclaimed::Kept
         );
         assert!(
             checks
                 .enter(&caller(2), wall(), Instant::now())
                 .claim_result()
-                .is_some()
+                .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn a_result_kept_without_a_write_is_kept_at_once() {
+        let check = checks(Limits::default()).enter(&caller(1), wall(), Instant::now());
+        check.keep_result().unwrap();
+        assert_eq!(check.keep_result().unwrap_err(), Unclaimed::Kept);
+        assert_eq!(check.claim_result().unwrap_err(), Unclaimed::Kept);
+        let other = checks(Limits::default()).enter(&caller(2), wall(), Instant::now());
+        let claim = other.claim_result().unwrap();
+        assert_eq!(other.keep_result().unwrap_err(), Unclaimed::BeingWritten);
+        drop(claim);
+        other.keep_result().unwrap();
     }
 
     #[tokio::test]
@@ -562,10 +597,11 @@ mod tests {
         let check = checks(Limits::default()).enter(&caller(1), wall(), Instant::now());
         check.claim_result().unwrap().finish(false);
         let again = check.claim_result().unwrap();
+        assert_eq!(check.claim_result().unwrap_err(), Unclaimed::BeingWritten);
         drop(again);
         let last = check.claim_result().unwrap();
         last.finish(true);
-        assert!(check.claim_result().is_none());
+        assert_eq!(check.claim_result().unwrap_err(), Unclaimed::Kept);
     }
 
     #[tokio::test]
@@ -585,7 +621,7 @@ mod tests {
                 .collect();
             let claims: Vec<Claim> = threads
                 .into_iter()
-                .filter_map(|thread| thread.join().unwrap())
+                .filter_map(|thread| thread.join().unwrap().ok())
                 .collect();
             assert_eq!(claims.len(), 1);
         }

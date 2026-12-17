@@ -354,3 +354,44 @@ fn the_line_carries_the_test_id(service: &mut Service, msg: String) -> Outcome {
         ))
     }
 }
+
+#[when(
+    regex = r"^a good result arrives with the same token, and another one (\d+) seconds? later that is answered at once$"
+)]
+async fn a_result_and_another_one_later(service: &mut Service, seconds: u64) -> Outcome {
+    let url = format!("http://{}/api/results", service.addr);
+    let authorization = bearer(service)?.1;
+    let send = |client: reqwest::Client| {
+        let request = client
+            .post(url.clone())
+            .header("Authorization", authorization.clone())
+            .body(GOOD_RESULT);
+        async move {
+            let answer = request.send().await.map_err(|error| error.to_string())?;
+            Ok::<u16, String>(answer.status().as_u16())
+        }
+    };
+    let first = tokio::spawn(send(client()));
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+    let sent = std::time::Instant::now();
+    let second = send(client()).await?;
+    let took = sent.elapsed();
+    if took > Duration::from_millis(500) {
+        return Err(format!("the second one took {took:?} to be answered"));
+    }
+    let first = first.await.map_err(|error| error.to_string())??;
+    service.statuses = vec![first, second];
+    Ok(())
+}
+
+#[then(regex = r"^the first answers (\d+) and the second (\d+)$")]
+fn the_first_and_the_second_answer(service: &mut Service, first: u16, second: u16) -> Outcome {
+    if service.statuses == [first, second] {
+        Ok(())
+    } else {
+        Err(format!(
+            "the answers were {:?}, want [{first}, {second}]",
+            service.statuses
+        ))
+    }
+}

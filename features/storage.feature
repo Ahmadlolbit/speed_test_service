@@ -224,3 +224,19 @@ Feature: Storage
     Then the answer is 204
     And the table speed_test_results holds 1 row
     And the stored row has the test id of the token
+
+  Scenario: A result sent while another of the same check is still being written answers 503
+    Given the service takes tokens signed by the test key
+    And the service has a database of its own
+    And the database is migrated
+    And the service runs
+    And the app holds a token of the test key
+    And the table speed_test_results is locked for 4 seconds
+    When a good result arrives with the same token, and another one 1 second later that is answered at once
+    Then the first answers 503 and the second 503
+    And the table speed_test_results holds 0 rows
+    And the log has 1 line "result"
+    And after 2 seconds the table speed_test_results holds 0 rows
+    When a good result arrives with the same token
+    Then the answer is 204
+    And the table speed_test_results holds 1 row
