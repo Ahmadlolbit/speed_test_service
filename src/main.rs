@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use speed_test_service::log::Log;
-use speed_test_service::{app, config};
+use speed_test_service::{app, config, healthcheck};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -12,6 +12,7 @@ async fn main() -> ExitCode {
     let code = match std::env::args().nth(1).as_deref() {
         None => app::run(vars, log, stop_signal()).await,
         Some("migrate") => app::migrate(vars, log).await,
+        Some("healthcheck") => healthcheck::run(&vars).await,
         Some(command) => {
             eprintln!("unknown command: {command}");
             2

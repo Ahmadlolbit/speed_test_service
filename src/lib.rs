@@ -7,6 +7,7 @@ pub mod call;
 pub mod client_ip;
 pub mod config;
 pub mod health;
+pub mod healthcheck;
 pub mod info;
 pub mod log;
 pub mod measuring;
