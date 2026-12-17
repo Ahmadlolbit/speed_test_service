@@ -1,8 +1,10 @@
+use std::any::Any;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -26,10 +28,86 @@ use tower::{Service, ServiceExt};
 use crate::config::{Config, ListenAddr};
 use crate::log::Log;
 
+const BUFFER_PAUSE: Duration = Duration::from_millis(10);
 const LINGER: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer(pub SocketAddr);
+
+#[derive(Clone, Debug)]
+pub struct Wire(Arc<WireState>);
+
+struct WireState {
+    cut: Notify,
+    opened: Instant,
+    wrote_after_ms: AtomicU64,
+    held: Mutex<Vec<Box<dyn Any + Send>>>,
+}
+
+impl std::fmt::Debug for WireState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WireState")
+            .field("opened", &self.opened)
+            .field("wrote_after_ms", &self.wrote_after_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Wire {
+    pub fn new() -> Wire {
+        Wire(Arc::new(WireState {
+            cut: Notify::new(),
+            opened: Instant::now(),
+            wrote_after_ms: AtomicU64::new(0),
+            held: Mutex::new(Vec::new()),
+        }))
+    }
+
+    pub fn hold_until_flushed(&self, item: Box<dyn Any + Send>) {
+        self.0
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(item);
+    }
+
+    fn flushed(&self) {
+        let held = std::mem::take(&mut *self.0.held.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(held);
+    }
+
+    pub fn holds(&self) -> usize {
+        self.0
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    pub fn cut(&self) {
+        self.0.cut.notify_one();
+    }
+
+    pub async fn cut_done(&self) {
+        self.0.cut.notified().await;
+    }
+
+    pub fn wrote(&self) {
+        let elapsed = u64::try_from(self.0.opened.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.0.wrote_after_ms.fetch_max(elapsed, Ordering::Relaxed);
+    }
+
+    pub fn last_write(&self) -> Instant {
+        self.0.opened + Duration::from_millis(self.0.wrote_after_ms.load(Ordering::Relaxed))
+    }
+}
+
+impl Default for Wire {
+    fn default() -> Wire {
+        Wire::new()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeouts {
@@ -152,13 +230,19 @@ async fn serve_connection<S>(
     let _ = stream.set_nodelay(true);
     let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
     let clock = Arc::new(Clock::new(timeouts));
+    let wire = Wire::new();
     let io = TokioIo::new(Watched {
         stream: Some(stream),
         clock: clock.clone(),
+        wire: wire.clone(),
+        log: log.clone(),
+        pause: None,
     });
     let calls = clock.clone();
+    let wires = wire.clone();
     let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
         request.extensions_mut().insert(Peer(peer));
+        request.extensions_mut().insert(wires.clone());
         let call = Call::start(calls.clone());
         let answer = service.clone().oneshot(request);
         async move {
@@ -184,7 +268,7 @@ async fn serve_connection<S>(
         tokio::select! {
             result = connection.as_mut() => {
                 if let Err(error) = result {
-                    log.debug("connection ended", &[("error", Value::from(error.to_string()))]);
+                    log.debug("connection ended", &[("error", Value::from(chain(&error)))]);
                 }
                 return;
             }
@@ -194,6 +278,10 @@ async fn serve_connection<S>(
                 }
             }
             () = clock.changed.notified() => {}
+            () = wire.cut_done() => {
+                log.debug("connection cut", &[]);
+                return;
+            }
             _ = stopped.changed(), if !stopping => {
                 if !clock.in_call() {
                     return;
@@ -327,9 +415,85 @@ impl http_body::Body for Tracked {
 struct Watched {
     stream: Option<TcpStream>,
     clock: Arc<Clock>,
+    wire: Wire,
+    log: Log,
+    pause: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+fn out_of_buffers(error: &io::Error) -> bool {
+    let code = if cfg!(target_os = "linux") {
+        105
+    } else if cfg!(windows) {
+        10055
+    } else {
+        55
+    };
+    error.raw_os_error() == Some(code)
+}
+
+fn chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 impl Watched {
+    fn send(
+        &mut self,
+        cx: &mut Context<'_>,
+        write: impl FnOnce(Pin<&mut TcpStream>, &mut Context<'_>) -> Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        if let Some(pause) = self.pause.as_mut() {
+            if pause.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            self.pause = None;
+        }
+        let result = match self.stream() {
+            Ok(stream) => write(stream, cx),
+            Err(error) => Poll::Ready(Err(error)),
+        };
+        if let Poll::Ready(Err(error)) = &result
+            && out_of_buffers(error)
+        {
+            let mut pause = Box::pin(tokio::time::sleep(BUFFER_PAUSE));
+            if pause.as_mut().poll(cx).is_pending() {
+                self.pause = Some(pause);
+            } else {
+                cx.waker().wake_by_ref();
+            }
+            return Poll::Pending;
+        }
+        self.written(result)
+    }
+
+    fn written(&self, result: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
+        match &result {
+            Poll::Ready(Ok(written)) if *written > 0 => self.wire.wrote(),
+            Poll::Ready(Err(error))
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                self.log.warn(
+                    "write failed",
+                    &[
+                        ("error", Value::from(chain(error))),
+                        ("os_error", Value::from(error.raw_os_error())),
+                    ],
+                );
+            }
+            _ => {}
+        }
+        result
+    }
+
     fn stream(&mut self) -> io::Result<Pin<&mut TcpStream>> {
         self.stream
             .as_mut()
@@ -340,6 +504,7 @@ impl Watched {
 
 impl Drop for Watched {
     fn drop(&mut self) {
+        self.wire.flushed();
         if let (Some(stream), Ok(runtime)) =
             (self.stream.take(), tokio::runtime::Handle::try_current())
         {
@@ -382,10 +547,8 @@ impl AsyncWrite for Watched {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match self.get_mut().stream() {
-            Ok(stream) => stream.poll_write(cx, buf),
-            Err(error) => Poll::Ready(Err(error)),
-        }
+        self.get_mut()
+            .send(cx, |stream, cx| stream.poll_write(cx, buf))
     }
 
     fn poll_write_vectored(
@@ -393,10 +556,8 @@ impl AsyncWrite for Watched {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        match self.get_mut().stream() {
-            Ok(stream) => stream.poll_write_vectored(cx, bufs),
-            Err(error) => Poll::Ready(Err(error)),
-        }
+        self.get_mut()
+            .send(cx, |stream, cx| stream.poll_write_vectored(cx, bufs))
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -406,10 +567,15 @@ impl AsyncWrite for Watched {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut().stream() {
+        let this = self.get_mut();
+        let result = match this.stream() {
             Ok(stream) => stream.poll_flush(cx),
             Err(error) => Poll::Ready(Err(error)),
+        };
+        if let Poll::Ready(Ok(())) = result {
+            this.wire.flushed();
         }
+        result
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -625,6 +791,54 @@ mod tests {
         assert_eq!(line["level"], "ERROR");
         assert_eq!(line["msg"], "connection task panicked");
         assert!(!buffer.text().contains("a handler failed"));
+    }
+
+    #[test]
+    fn only_no_buffer_space_counts_as_out_of_buffers() {
+        let code = if cfg!(target_os = "linux") {
+            105
+        } else if cfg!(windows) {
+            10055
+        } else {
+            55
+        };
+        assert!(out_of_buffers(&io::Error::from_raw_os_error(code)));
+        assert!(!out_of_buffers(&io::Error::from(io::ErrorKind::BrokenPipe)));
+        assert!(!out_of_buffers(&io::Error::other("no buffer space")));
+    }
+
+    #[test]
+    fn a_held_item_lives_until_the_next_flush() {
+        let wire = Wire::new();
+        let item = Arc::new(());
+        wire.hold_until_flushed(Box::new(item.clone()));
+        assert_eq!(wire.holds(), 1);
+        assert_eq!(Arc::strong_count(&item), 2);
+        wire.flushed();
+        assert_eq!(wire.holds(), 0);
+        assert_eq!(Arc::strong_count(&item), 1);
+    }
+
+    #[test]
+    fn an_error_is_written_with_its_whole_chain() {
+        let inner = io::Error::other("no buffer space available");
+        let outer = io::Error::other(Wrapped(inner));
+        assert_eq!(chain(&outer), "while writing: no buffer space available");
+    }
+
+    #[derive(Debug)]
+    struct Wrapped(io::Error);
+
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("while writing")
+        }
+    }
+
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
     }
 
     #[test]

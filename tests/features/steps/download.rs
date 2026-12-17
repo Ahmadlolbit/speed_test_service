@@ -1,4 +1,8 @@
+use std::time::{Duration, Instant};
+
 use cucumber::{given, then, when};
+
+use crate::world::Read;
 
 use crate::world::{Outcome, Service, WAIT_LIMIT};
 
@@ -71,5 +75,74 @@ async fn the_download_ends_with_all_bytes(service: &mut Service, want: u64) -> O
         Ok(())
     } else {
         Err(format!("the download ended with {got} bytes, want {want}"))
+    }
+}
+
+#[when(regex = r#"^a connection asks for the range "([^"]*)" of (\S+) and reads nothing$"#)]
+async fn a_connection_asks_for_a_range_and_reads_nothing(
+    service: &mut Service,
+    range: String,
+    file: String,
+) -> Outcome {
+    service.connect().await?;
+    let request = format!(
+        "GET /download/{file} HTTP/1.1\r\nHost: speedtest.example.com\r\nRange: {range}\r\n\r\n"
+    );
+    service.connection()?.send(request.as_bytes()).await
+}
+
+#[when(regex = r#"^a connection with a small window asks for the range "([^"]*)" of (\S+)$"#)]
+async fn a_connection_with_a_small_window_asks_for_a_range(
+    service: &mut Service,
+    range: String,
+    file: String,
+) -> Outcome {
+    service.connect_with_small_window().await?;
+    let request = format!(
+        "GET /download/{file} HTTP/1.1\r\nHost: speedtest.example.com\r\nRange: {range}\r\n\r\n"
+    );
+    service.connection()?.send(request.as_bytes()).await
+}
+
+#[then(regex = r"^the connection reads (\d+) bytes a second for (\d+) seconds without being cut$")]
+async fn the_connection_reads_slowly(
+    service: &mut Service,
+    per_second: usize,
+    seconds: u64,
+) -> Outcome {
+    service
+        .connection()?
+        .read_slowly(per_second, Duration::from_secs(seconds))
+        .await
+}
+
+#[then(
+    regex = r"^after (\d+(?:\.\d+)?) seconds? the connection ends before (\d+) bytes have arrived$"
+)]
+async fn after_a_while_the_connection_ends_before(
+    service: &mut Service,
+    seconds: f64,
+    limit: usize,
+) -> Outcome {
+    tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
+    let connection = service.connection()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match connection
+            .read_some(deadline.saturating_duration_since(Instant::now()))
+            .await
+        {
+            Read::Bytes if connection.received() >= limit => {
+                return Err(format!("{} bytes arrived", connection.received()));
+            }
+            Read::Bytes => {}
+            Read::Closed => return Ok(()),
+            Read::TimedOut => {
+                return Err(format!(
+                    "the connection is still open after {} bytes",
+                    connection.received()
+                ));
+            }
+        }
     }
 }

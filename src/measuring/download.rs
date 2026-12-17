@@ -4,8 +4,10 @@ use std::task::{Context, Poll};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
+use std::time::Duration;
+
 use axum::extract::{Extension, Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use bytes::Bytes;
@@ -13,8 +15,10 @@ use http_body::{Frame, SizeHint};
 
 use crate::answer;
 use crate::call::Call;
+use crate::server::Wire;
 
 use super::files::TestFiles;
+use super::stall::Watchdog;
 
 pub const BLOCK_SIZE: usize = 8 << 20;
 const CHUNK_SIZE: u64 = 256 << 10;
@@ -26,6 +30,7 @@ pub struct Block(Bytes);
 struct Downloads {
     files: TestFiles,
     block: Block,
+    stall_timeout: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,15 +48,21 @@ impl Block {
     }
 }
 
-pub fn routes(files: TestFiles, block: Block) -> Router {
+pub fn routes(files: TestFiles, block: Block, stall_timeout: Option<Duration>) -> Router {
     Router::new()
         .route("/download/{fileName}", get(download))
-        .with_state(Downloads { files, block })
+        .with_state(Downloads {
+            files,
+            block,
+            stall_timeout,
+        })
 }
 
 async fn download(
     State(downloads): State<Downloads>,
+    method: Method,
     call: Option<Extension<Call>>,
+    wire: Option<Extension<Wire>>,
     name: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
 ) -> Response {
@@ -86,12 +97,20 @@ async fn download(
         }
     };
 
-    let mut response = Response::new(Body::new(FileBody {
-        block: downloads.block.0.clone(),
-        position: start,
-        end,
-        call: call.map(|Extension(call)| call),
-    }));
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        let wire = wire.map(|Extension(wire)| wire);
+        Body::new(FileBody {
+            block: downloads.block.0.clone(),
+            position: start,
+            end,
+            call: call.map(|Extension(call)| call),
+            watchdog: Watchdog::start(downloads.stall_timeout, wire.clone()),
+            wire,
+        })
+    };
+    let mut response = Response::new(body);
     *response.status_mut() = status;
     set(
         &mut response,
@@ -186,6 +205,8 @@ pub struct FileBody {
     position: u64,
     end: u64,
     call: Option<Call>,
+    watchdog: Option<Watchdog>,
+    wire: Option<Wire>,
 }
 
 impl http_body::Body for FileBody {
@@ -211,6 +232,11 @@ impl http_body::Body for FileBody {
         this.position += length;
         if let Some(call) = &this.call {
             call.count(length);
+        }
+        if this.position >= this.end
+            && let (Some(watchdog), Some(wire)) = (this.watchdog.take(), &this.wire)
+        {
+            wire.hold_until_flushed(Box::new(watchdog));
         }
         Poll::Ready(Some(Ok(Frame::data(chunk))))
     }
@@ -289,6 +315,8 @@ mod tests {
             position: start,
             end,
             call: None,
+            watchdog: None,
+            wire: None,
         }
         .collect()
         .await
@@ -324,6 +352,8 @@ mod tests {
             position: 2,
             end: 10,
             call: None,
+            watchdog: None,
+            wire: None,
         };
         assert_eq!(http_body::Body::size_hint(&body).exact(), Some(8));
     }

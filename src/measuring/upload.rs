@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -12,15 +14,22 @@ use crate::call::Call;
 const MEBIBYTE: u64 = 1_048_576;
 
 #[derive(Clone, Copy)]
-struct Limit(u64);
-
-pub fn routes(upload_max_bytes: u64) -> Router {
-    Router::new()
-        .route("/upload", post(upload))
-        .with_state(Limit(upload_max_bytes))
+struct Uploads {
+    limit: u64,
+    stall_timeout: Option<Duration>,
 }
 
-async fn upload(State(Limit(limit)): State<Limit>, request: Request) -> Response {
+pub fn routes(upload_max_bytes: u64, stall_timeout: Option<Duration>) -> Router {
+    Router::new()
+        .route("/upload", post(upload))
+        .with_state(Uploads {
+            limit: upload_max_bytes,
+            stall_timeout,
+        })
+}
+
+async fn upload(State(uploads): State<Uploads>, request: Request) -> Response {
+    let limit = uploads.limit;
     let call = request.extensions().get::<Call>().cloned();
     let declared = request
         .headers()
@@ -34,7 +43,14 @@ async fn upload(State(Limit(limit)): State<Limit>, request: Request) -> Response
     let mut body = request.into_body();
     let mut received: u64 = 0;
     loop {
-        match body.frame().await {
+        let frame = match uploads.stall_timeout {
+            Some(timeout) => match tokio::time::timeout(timeout, body.frame()).await {
+                Ok(frame) => frame,
+                Err(_) => return stalled(),
+            },
+            None => body.frame().await,
+        };
+        match frame {
             None => return empty(StatusCode::NO_CONTENT),
             Some(Err(_)) => return empty(StatusCode::BAD_REQUEST),
             Some(Ok(frame)) => {
@@ -57,6 +73,16 @@ async fn upload(State(Limit(limit)): State<Limit>, request: Request) -> Response
 fn empty(status: StatusCode) -> Response {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = status;
+    response
+}
+
+fn stalled() -> Response {
+    let mut response = answer::error(
+        StatusCode::REQUEST_TIMEOUT,
+        "stalled",
+        "The body stopped arriving.",
+    );
+    close(&mut response);
     response
 }
 
@@ -84,12 +110,13 @@ pub fn close(response: &mut Response) {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
+    use futures_util::StreamExt;
     use tower::ServiceExt;
 
     use super::*;
 
     async fn send(limit: u64, request: Request) -> (StatusCode, Option<String>, String) {
-        let response = routes(limit).oneshot(request).await.unwrap();
+        let response = routes(limit, None).oneshot(request).await.unwrap();
         let status = response.status();
         let connection = response
             .headers()
@@ -151,6 +178,24 @@ mod tests {
         let (status, _, body) = send(16, post_body(Body::from_stream(chunks))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body, "");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_stops_arriving_is_408() {
+        let chunks =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(&[1; 10]))])
+                .chain(futures_util::stream::pending());
+        let response = routes(16, Some(Duration::from_secs(30)))
+            .oneshot(post_body(Body::from_stream(chunks)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(response.headers()[header::CONNECTION], "close");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            body,
+            "{\"error\":{\"code\":\"stalled\",\"message\":\"The body stopped arriving.\"}}\n"
+        );
     }
 
     #[tokio::test]

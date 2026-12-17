@@ -10,11 +10,12 @@ use serde_json::Value;
 use speed_test_service::app;
 use speed_test_service::log::Log;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub const WAIT_LIMIT: Duration = Duration::from_secs(30);
+const SMALL_WINDOW: u32 = 16 << 10;
 
 pub type Outcome = Result<(), String>;
 
@@ -248,6 +249,28 @@ impl Service {
         Ok(())
     }
 
+    pub async fn connect_with_small_window(&mut self) -> Outcome {
+        let socket = if self.addr.is_ipv4() {
+            TcpSocket::new_v4()
+        } else {
+            TcpSocket::new_v6()
+        }
+        .map_err(|error| error.to_string())?;
+        socket
+            .set_recv_buffer_size(SMALL_WINDOW)
+            .map_err(|error| error.to_string())?;
+        let stream = socket
+            .connect(self.addr)
+            .await
+            .map_err(|error| format!("cannot connect to {}: {error}", self.addr))?;
+        self.connection = Some(Connection {
+            stream,
+            buffer: Vec::new(),
+            last: None,
+        });
+        Ok(())
+    }
+
     pub fn connection(&mut self) -> Result<&mut Connection, String> {
         self.connection
             .as_mut()
@@ -296,6 +319,10 @@ pub enum Read {
 }
 
 impl Connection {
+    pub fn received(&self) -> usize {
+        self.buffer.len()
+    }
+
     pub async fn send(&mut self, bytes: &[u8]) -> Outcome {
         self.stream
             .write_all(bytes)
@@ -368,6 +395,28 @@ impl Connection {
                 }
             }
         }
+    }
+
+    pub async fn read_slowly(&mut self, per_second: usize, lasting: Duration) -> Outcome {
+        let step = Duration::from_millis(100);
+        let per_step = (per_second / 10).max(1);
+        let end = tokio::time::Instant::now() + lasting;
+        while tokio::time::Instant::now() < end {
+            let tick = tokio::time::Instant::now() + step;
+            let mut chunk = vec![0u8; per_step];
+            match tokio::time::timeout_at(tick, self.stream.read(&mut chunk)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => {
+                    return Err(format!(
+                        "the connection closed after {} bytes",
+                        self.buffer.len()
+                    ));
+                }
+                Ok(Ok(count)) => self.buffer.extend_from_slice(&chunk[..count]),
+                Err(_) => {}
+            }
+            tokio::time::sleep_until(tick).await;
+        }
+        Ok(())
     }
 
     pub async fn open_after(&mut self, wait: Duration) -> Outcome {
