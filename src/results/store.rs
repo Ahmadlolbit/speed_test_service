@@ -17,6 +17,12 @@ const POOL_SIZE: u32 = 4;
 const MISSING_TABLE: &str = "42P01";
 const MIGRATE_LOCK: i64 = 7_311_532_046_177_001;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub deleted: u64,
+    pub error: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Store {
     pool: PgPool,
@@ -69,6 +75,47 @@ impl Store {
             Ok(inserted == 1)
         })
         .await
+    }
+
+    pub async fn delete_older_than(
+        &self,
+        days: u64,
+        batch_size: u32,
+        limit: Duration,
+    ) -> Result<u64, Unfinished> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut deleted = 0;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match within(left, self.delete_batch(days, batch_size)).await {
+                Ok(count) => {
+                    deleted += count;
+                    if count < u64::from(batch_size) {
+                        return Ok(deleted);
+                    }
+                }
+                Err(error) => return Err(Unfinished { deleted, error }),
+            }
+        }
+    }
+
+    async fn delete_batch(&self, days: u64, batch_size: u32) -> Result<u64, String> {
+        let mut transaction = self.pool.begin().await.map_err(|error| error.to_string())?;
+        let deleted = sqlx::query(
+            "DELETE FROM speed_test_results WHERE id IN (SELECT id FROM speed_test_results \
+             WHERE created_at < now() - make_interval(days => $1) ORDER BY id LIMIT $2)",
+        )
+        .bind(i32::try_from(days).unwrap_or(i32::MAX))
+        .bind(i64::from(batch_size))
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| error.to_string())?
+        .rows_affected();
+        transaction
+            .commit()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(deleted)
     }
 
     pub async fn close(&self) {

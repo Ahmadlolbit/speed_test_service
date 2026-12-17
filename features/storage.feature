@@ -119,3 +119,45 @@ Feature: Storage
     And the log has a line "result not stored" at level ERROR
     And the log says "gave up after 3 seconds"
     And after 5 seconds the table speed_test_results holds 0 rows
+
+  Scenario: Results older than the retention are deleted at start
+    Given the setting RESULTS_RETENTION_DAYS is "30"
+    And the service has a database of its own
+    And the database is migrated
+    And the database runs INSERT INTO speed_test_results (ping_ms, download_mbps, upload_mbps, ip, server, created_at) VALUES (1, 2, 3, '203.0.113.77', 'server-a', now() - interval '31 days'), (1, 2, 3, '203.0.113.77', 'server-a', now() - interval '29 days'), (1, 2, 3, '2001:db8::7', 'server-a', now())
+    And the service runs
+    Then the log gets a line "old results deleted" at level INFO within 10 seconds
+    And the log has a line "old results deleted" at level INFO with:
+      | field           | value |
+      | deleted         | 1     |
+      | older_than_days | 30    |
+    And the table speed_test_results holds 2 rows
+
+  Scenario: Without a retention nothing is deleted
+    Given the service has a database of its own
+    And the database is migrated
+    And the database runs INSERT INTO speed_test_results (ping_ms, download_mbps, upload_mbps, ip, server, created_at) VALUES (1, 2, 3, '203.0.113.77', 'server-a', now() - interval '400 days')
+    And the service runs
+    When a good result arrives
+    Then the log has no line "old results deleted"
+    And the table speed_test_results holds 2 rows
+
+  Scenario: A retention that fails is one log line and the service keeps serving
+    Given the setting RESULTS_RETENTION_DAYS is "30"
+    And the service has a database of its own
+    And the database is migrated
+    And the database runs CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$
+    And the database runs CREATE TRIGGER refuse_delete BEFORE DELETE ON speed_test_results FOR EACH STATEMENT EXECUTE FUNCTION refuse()
+    And the service runs
+    Then the log gets a line "old results not deleted" at level ERROR within 10 seconds
+    When GET /health arrives
+    Then the answer is 200
+    And the log does not show the database address or its password
+
+  Scenario: Each batch of the retention keeps what it deleted when a run stops early
+    Given the service has a database of its own
+    And the database is migrated
+    And the database holds 25 results older than 40 days
+    And the newest 5 rows are locked for 12 seconds
+    Then deleting results older than 30 days in batches of 10 within 5 seconds stops after deleting 20
+    And the table speed_test_results holds 5 rows

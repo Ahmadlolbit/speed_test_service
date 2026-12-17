@@ -58,6 +58,14 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
     let listener = server::bind(addr)
         .await
         .map_err(|error| format!("listen on {addr}: {error}"))?;
+    let retention = match (&context.store, context.config.results_retention_days) {
+        (Some(store), Some(days)) => Some(tokio::spawn(results::retention::keep(
+            store.clone(),
+            days,
+            log.clone(),
+        ))),
+        _ => None,
+    };
 
     log.info(
         "starting http server",
@@ -72,6 +80,9 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
     )
     .await;
     log.info("http server stopped", &[]);
+    if let Some(retention) = retention {
+        retention.abort();
+    }
     if let Some(store) = &context.store {
         store.close().await;
     }

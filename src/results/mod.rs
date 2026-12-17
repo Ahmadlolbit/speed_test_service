@@ -1,4 +1,5 @@
 pub mod report;
+pub mod retention;
 pub mod store;
 
 use std::net::IpAddr;

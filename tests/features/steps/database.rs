@@ -102,6 +102,79 @@ async fn four_migrate_runs(service: &mut Service) -> Outcome {
     }
 }
 
+#[given(regex = r"^the database holds (\d+) results older than (\d+) days$")]
+async fn the_database_holds_old_results(service: &mut Service, count: i32, days: i32) -> Outcome {
+    let mut connection = database::connect(scenario_url(service)?).await?;
+    sqlx::query(
+        "INSERT INTO speed_test_results (ping_ms, download_mbps, upload_mbps, ip, server, created_at) \
+         SELECT 1, 2, 3, '203.0.113.77', 'server-a', now() - make_interval(days => $2) \
+         FROM generate_series(1, $1)",
+    )
+    .bind(count)
+    .bind(days)
+    .execute(&mut connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    let _ = connection.close().await;
+    Ok(())
+}
+
+#[given(regex = r"^the newest (\d+) rows are locked for (\d+) seconds$")]
+async fn the_newest_rows_are_locked(service: &mut Service, count: i64, seconds: u64) -> Outcome {
+    let url = scenario_url(service)?.to_string();
+    let (locked, is_locked) = oneshot::channel::<Result<(), String>>();
+    tokio::spawn(async move {
+        let mut connection = match database::connect(&url).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                let _ = locked.send(Err(error));
+                return;
+            }
+        };
+        let taken = async {
+            connection.execute("BEGIN").await?;
+            sqlx::query("SELECT id FROM speed_test_results ORDER BY id DESC LIMIT $1 FOR UPDATE")
+                .bind(count)
+                .fetch_all(&mut connection)
+                .await
+        }
+        .await;
+        if let Err(error) = taken {
+            let _ = locked.send(Err(error.to_string()));
+            return;
+        }
+        let _ = locked.send(Ok(()));
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        let _ = connection.execute("ROLLBACK").await;
+    });
+    is_locked
+        .await
+        .map_err(|_| "the lock was never taken".to_string())?
+}
+
+#[then(
+    regex = r"^deleting results older than (\d+) days in batches of (\d+) within (\d+) seconds stops after deleting (\d+)$"
+)]
+async fn deleting_stops_after(
+    service: &mut Service,
+    days: u64,
+    batch_size: u32,
+    seconds: u64,
+    want: u64,
+) -> Outcome {
+    let store = Store::open(&Secret::new(scenario_url(service)?)).await?;
+    let outcome = store
+        .delete_older_than(days, batch_size, Duration::from_secs(seconds))
+        .await;
+    store.close().await;
+    match outcome {
+        Err(unfinished) if unfinished.deleted == want => Ok(()),
+        other => Err(format!(
+            "the run ended with {other:?}, want it stopped after {want}"
+        )),
+    }
+}
+
 #[then(regex = r"^the service still starts$")]
 async fn the_service_still_starts(service: &mut Service) -> Outcome {
     service.runs().await
@@ -298,4 +371,33 @@ fn scenario_url(service: &Service) -> Result<&str, String> {
         .get("DATABASE_URL")
         .map(String::as_str)
         .ok_or_else(|| "the scenario has no database".to_string())
+}
+
+#[then(
+    regex = r#"^the log gets a line "(.*)" at level (DEBUG|INFO|WARN|ERROR) within (\d+) seconds$"#
+)]
+async fn the_log_gets_a_line(
+    service: &mut Service,
+    msg: String,
+    level: String,
+    seconds: u64,
+) -> Outcome {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let found = service
+            .log
+            .lines()
+            .iter()
+            .any(|line| line["msg"] == msg.as_str() && line["level"] == level.as_str());
+        if found {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "the log got no line {msg:?} at level {level}: {}",
+                service.log.text()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
