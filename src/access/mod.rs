@@ -38,6 +38,8 @@ pub enum Refusal {
     Signature,
     Expired,
     NotYet,
+    Audience,
+    Issuer,
 }
 
 enum Entry {
@@ -55,6 +57,8 @@ impl Refusal {
             Refusal::Signature => "signature",
             Refusal::Expired => "expired",
             Refusal::NotYet => "not_yet",
+            Refusal::Audience => "audience",
+            Refusal::Issuer => "issuer",
         }
     }
 }
@@ -63,8 +67,14 @@ impl Access {
     pub fn from_context(context: &Context) -> Access {
         let config = &context.config;
         let login = config.basic_auth.as_ref().map(Login::new);
-        let tokens = (!config.token_public_keys.is_empty())
-            .then(|| Verifier::new(config.token_public_keys.clone(), config.token_leeway));
+        let tokens = (!config.token_public_keys.is_empty()).then(|| {
+            Verifier::new(
+                config.token_public_keys.clone(),
+                config.token_issuers.clone(),
+                config.token_audience.clone(),
+                config.token_leeway,
+            )
+        });
         if login.is_none() && tokens.is_none() {
             context.log.warn(
                 "access is open: no token key, no dev token route and no login are set, so anyone who reaches the server may use it",

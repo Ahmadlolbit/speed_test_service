@@ -22,12 +22,24 @@ pub struct Caller {
 #[derive(Clone, Debug)]
 pub struct Verifier {
     keys: Vec<VerifyingKey>,
+    issuers: Vec<String>,
+    audience: String,
     leeway: Duration,
 }
 
 impl Verifier {
-    pub fn new(keys: Vec<VerifyingKey>, leeway: Duration) -> Verifier {
-        Verifier { keys, leeway }
+    pub fn new(
+        keys: Vec<VerifyingKey>,
+        issuers: Vec<String>,
+        audience: String,
+        leeway: Duration,
+    ) -> Verifier {
+        Verifier {
+            keys,
+            issuers,
+            audience,
+            leeway,
+        }
     }
 
     pub fn verify(&self, token: &str, now: SystemTime) -> Result<Caller, Refusal> {
@@ -79,6 +91,24 @@ impl Verifier {
         if starts.iter().any(|start| *start > now + leeway) {
             return Err(Refusal::NotYet);
         }
+        let audience_matches = match claims.get("aud") {
+            Some(Value::String(audience)) => *audience == self.audience,
+            Some(Value::Array(audiences)) => audiences
+                .iter()
+                .any(|audience| audience.as_str() == Some(self.audience.as_str())),
+            _ => false,
+        };
+        if !audience_matches {
+            return Err(Refusal::Audience);
+        }
+        let iss = claims
+            .get("iss")
+            .and_then(Value::as_str)
+            .ok_or(Refusal::Issuer)?
+            .to_string();
+        if !self.issuers.is_empty() && !self.issuers.contains(&iss) {
+            return Err(Refusal::Issuer);
+        }
         let jti = claims
             .get("jti")
             .and_then(Value::as_str)
@@ -90,11 +120,6 @@ impl Verifier {
             Some(Value::String(sub)) => Some(sub.clone()),
             Some(_) => return Err(Refusal::Malformed),
         };
-        let iss = claims
-            .get("iss")
-            .and_then(Value::as_str)
-            .ok_or(Refusal::Malformed)?
-            .to_string();
         Ok(Caller {
             jti,
             iss,
@@ -176,6 +201,8 @@ pub mod tests {
     fn verifier() -> Verifier {
         Verifier::new(
             vec![signing_key(1).verifying_key()],
+            Vec::new(),
+            "speed-test".to_string(),
             Duration::from_secs(10),
         )
     }
@@ -215,6 +242,8 @@ pub mod tests {
                 signing_key(1).verifying_key(),
                 signing_key(2).verifying_key(),
             ],
+            Vec::new(),
+            "speed-test".to_string(),
             Duration::from_secs(10),
         );
         let token = sign(&signing_key(2), &eddsa(), &claims());
@@ -297,7 +326,12 @@ pub mod tests {
     #[test]
     fn a_token_signed_for_the_all_zero_key_is_refused() {
         let weak = VerifyingKey::from_bytes(&[0; 32]).unwrap();
-        let verifier = Verifier::new(vec![weak], Duration::from_secs(10));
+        let verifier = Verifier::new(
+            vec![weak],
+            Vec::new(),
+            "speed-test".to_string(),
+            Duration::from_secs(10),
+        );
         let mut order_two = [0xff; 32];
         order_two[0] = 0xec;
         order_two[31] = 0x7f;
@@ -334,7 +368,12 @@ pub mod tests {
             verifier.verify(&token, at(NOW + 311)),
             Err(Refusal::Expired)
         );
-        let strict = Verifier::new(vec![signing_key(1).verifying_key()], Duration::ZERO);
+        let strict = Verifier::new(
+            vec![signing_key(1).verifying_key()],
+            Vec::new(),
+            "speed-test".to_string(),
+            Duration::ZERO,
+        );
         assert_eq!(strict.verify(&token, at(NOW + 301)), Err(Refusal::Expired));
     }
 
@@ -463,5 +502,70 @@ pub mod tests {
             claims.insert("sub".to_string(), json!(100200300));
         });
         assert_eq!(check(&number), Err(Refusal::Malformed));
+    }
+
+    #[test]
+    fn aud_as_text_or_as_a_list_must_hold_the_audience() {
+        for aud in [json!("speed-test"), json!(["other", "speed-test"])] {
+            let token = with(|claims| {
+                claims.insert("aud".to_string(), aud.clone());
+            });
+            assert!(check(&token).is_ok(), "{aud}");
+        }
+        for aud in [
+            json!("other"),
+            json!(["other"]),
+            json!([]),
+            json!("Speed-Test"),
+            json!(1),
+            json!([["speed-test"]]),
+        ] {
+            let token = with(|claims| {
+                claims.insert("aud".to_string(), aud.clone());
+            });
+            assert_eq!(check(&token), Err(Refusal::Audience), "{aud}");
+        }
+        let missing = with(|claims| {
+            claims.remove("aud");
+        });
+        assert_eq!(check(&missing), Err(Refusal::Audience));
+    }
+
+    #[test]
+    fn the_audience_is_the_setting() {
+        let verifier = Verifier::new(
+            vec![signing_key(1).verifying_key()],
+            Vec::new(),
+            "other".to_string(),
+            Duration::from_secs(10),
+        );
+        let token = sign(&signing_key(1), &eddsa(), &claims());
+        assert_eq!(verifier.verify(&token, at(NOW)), Err(Refusal::Audience));
+    }
+
+    #[test]
+    fn iss_must_be_there_and_listed_when_a_list_is_set() {
+        let missing = with(|claims| {
+            claims.remove("iss");
+        });
+        assert_eq!(check(&missing), Err(Refusal::Issuer));
+        let number = with(|claims| {
+            claims.insert("iss".to_string(), json!(7));
+        });
+        assert_eq!(check(&number), Err(Refusal::Issuer));
+
+        let listed = Verifier::new(
+            vec![signing_key(1).verifying_key()],
+            vec!["brand-a".to_string(), "brand-c".to_string()],
+            "speed-test".to_string(),
+            Duration::from_secs(10),
+        );
+        let brand_a = sign(&signing_key(1), &eddsa(), &claims());
+        assert_eq!(listed.verify(&brand_a, at(NOW)).unwrap().iss, "brand-a");
+        let mut other = claims();
+        other["iss"] = json!("brand-b");
+        let brand_b = sign(&signing_key(1), &eddsa(), &other);
+        assert_eq!(listed.verify(&brand_b, at(NOW)), Err(Refusal::Issuer));
+        assert!(check(&brand_b).is_ok());
     }
 }
