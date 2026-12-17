@@ -37,3 +37,18 @@ fn the_service_listens_on_every_address(service: &mut Service) -> Outcome {
 fn random_byte() -> u8 {
     uuid::Uuid::new_v4().as_bytes()[0]
 }
+
+#[then(regex = r#"^the server's (location|description) is "(.*)"$"#)]
+fn the_servers_text_is(service: &mut Service, key: String, want: String) -> Outcome {
+    let body = &service.answer()?.body;
+    let info: Value = serde_json::from_slice(body).map_err(|error| {
+        format!(
+            "the answer is not JSON: {error}: {}",
+            String::from_utf8_lossy(body)
+        )
+    })?;
+    match info["server"][key.as_str()].as_str() {
+        Some(got) if got == want => Ok(()),
+        got => Err(format!("the server's {key} is {got:?}, want {want:?}")),
+    }
+}

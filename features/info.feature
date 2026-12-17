@@ -85,3 +85,34 @@ Feature: Info
       | name            | value         |
       | X-Forwarded-For | 2001:db8::7   |
     Then the client's address is "2001:db8::7"
+
+  Scenario Outline: The texts follow the app's language
+    Given the setting SERVER_LOCATION is "Example City"
+    And the setting SERVER_LOCATION_AR is "مدينة تجريبية"
+    And the setting SERVER_LOCATION_CKB is "شاری تاقیکاری"
+    And the setting SERVER_DESCRIPTION is "Example server"
+    And the setting SERVER_DESCRIPTION_AR is "خادم تجريبي"
+    And the service runs
+    When GET /api/info arrives with the headers:
+      | name            | value      |
+      | Accept-Language | <language> |
+    Then the answer is 200
+    And the server's location is "<location>"
+    And the server's description is "<description>"
+
+    Examples:
+      | language           | location      | description    |
+      | ar                 | مدينة تجريبية | خادم تجريبي |
+      | ar-001              | مدينة تجريبية | خادم تجريبي |
+      | ckb                | شاری تاقیکاری | Example server    |
+      | en                 | Example City   | Example server    |
+      | fr                 | Example City   | Example server    |
+      | fr, ckb;q=0.9, ar;q=0.8 | شاری تاقیکاری | خادم تجريبي |
+      | ar;q=0.2, ckb;q=0.7 | شاری تاقیکاری | خادم تجريبي |
+
+  Scenario: Without a language the texts are the default ones
+    Given the setting SERVER_LOCATION is "Example City"
+    And the setting SERVER_LOCATION_AR is "مدينة تجريبية"
+    And the service runs
+    When GET /api/info arrives
+    Then the server's location is "Example City"
