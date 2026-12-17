@@ -378,6 +378,16 @@ impl Connection {
         }
     }
 
+    pub async fn head_arrived(&mut self) -> Outcome {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while find(&self.buffer, b"\r\n\r\n").is_none() {
+            let wanted = self.buffer.len() + 1;
+            self.fill(wanted, deadline, "before the head of the answer")
+                .await?;
+        }
+        Ok(())
+    }
+
     fn note_requests(&mut self, bytes: &[u8]) {
         let text = String::from_utf8_lossy(bytes);
         for line in text.split("\r\n") {

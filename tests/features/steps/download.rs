@@ -88,7 +88,9 @@ async fn a_connection_asks_for_a_range_and_reads_nothing(
     let request = format!(
         "GET /download/{file} HTTP/1.1\r\nHost: speedtest.example.com\r\nRange: {range}\r\n\r\n"
     );
-    service.connection()?.send(request.as_bytes()).await
+    let connection = service.connection()?;
+    connection.send(request.as_bytes()).await?;
+    connection.head_arrived().await
 }
 
 #[when(regex = r#"^a connection with a small window asks for the range "([^"]*)" of (\S+)$"#)]

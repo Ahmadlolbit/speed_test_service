@@ -16,6 +16,15 @@ async fn the_connection_sends(service: &mut Service, text: String) -> Outcome {
     service.connection()?.send(unescape(&text).as_bytes()).await
 }
 
+#[when(regex = r"^the client closes the connection$")]
+fn the_client_closes_the_connection(service: &mut Service) -> Outcome {
+    service
+        .connection
+        .take()
+        .map(drop)
+        .ok_or_else(|| "no connection is open".to_string())
+}
+
 #[then(regex = r"^the connection gets an answer with status (\d+)$")]
 async fn the_connection_gets_an_answer(service: &mut Service, status: u16) -> Outcome {
     let connection = service.connection()?;

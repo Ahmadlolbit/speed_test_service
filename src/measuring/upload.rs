@@ -11,20 +11,28 @@ use http_body_util::BodyExt;
 use crate::answer;
 use crate::call::Call;
 
+use super::transfer::Transfers;
+
 const MEBIBYTE: u64 = 1_048_576;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Uploads {
     limit: u64,
     stall_timeout: Option<Duration>,
+    transfers: Transfers,
 }
 
-pub fn routes(upload_max_bytes: u64, stall_timeout: Option<Duration>) -> Router {
+pub fn routes(
+    upload_max_bytes: u64,
+    stall_timeout: Option<Duration>,
+    transfers: Transfers,
+) -> Router {
     Router::new()
         .route("/upload", post(upload))
         .with_state(Uploads {
             limit: upload_max_bytes,
             stall_timeout,
+            transfers,
         })
 }
 
@@ -39,6 +47,10 @@ async fn upload(State(uploads): State<Uploads>, request: Request) -> Response {
     if declared.is_some_and(|length| length > limit) {
         return too_large(limit);
     }
+    let transfer = match uploads.transfers.begin(None) {
+        Ok(transfer) => transfer,
+        Err(refused) => return refused,
+    };
 
     let mut body = request.into_body();
     let mut received: u64 = 0;
@@ -59,6 +71,7 @@ async fn upload(State(uploads): State<Uploads>, request: Request) -> Response {
                 };
                 let length = data.len() as u64;
                 received = received.saturating_add(length);
+                transfer.moved(length);
                 if let Some(call) = &call {
                     call.count(length);
                 }
@@ -116,7 +129,10 @@ mod tests {
     use super::*;
 
     async fn send(limit: u64, request: Request) -> (StatusCode, Option<String>, String) {
-        let response = routes(limit, None).oneshot(request).await.unwrap();
+        let response = routes(limit, None, Transfers::new(None))
+            .oneshot(request)
+            .await
+            .unwrap();
         let status = response.status();
         let connection = response
             .headers()
@@ -185,7 +201,7 @@ mod tests {
         let chunks =
             futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(&[1; 10]))])
                 .chain(futures_util::stream::pending());
-        let response = routes(16, Some(Duration::from_secs(30)))
+        let response = routes(16, Some(Duration::from_secs(30)), Transfers::new(None))
             .oneshot(post_body(Body::from_stream(chunks)))
             .await
             .unwrap();

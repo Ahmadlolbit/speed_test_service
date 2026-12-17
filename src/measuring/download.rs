@@ -19,6 +19,7 @@ use crate::server::Wire;
 
 use super::files::TestFiles;
 use super::stall::Watchdog;
+use super::transfer::{Transfer, Transfers};
 
 pub const BLOCK_SIZE: usize = 8 << 20;
 const CHUNK_SIZE: u64 = 256 << 10;
@@ -31,6 +32,7 @@ struct Downloads {
     files: TestFiles,
     block: Block,
     stall_timeout: Option<Duration>,
+    transfers: Transfers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,13 +50,19 @@ impl Block {
     }
 }
 
-pub fn routes(files: TestFiles, block: Block, stall_timeout: Option<Duration>) -> Router {
+pub fn routes(
+    files: TestFiles,
+    block: Block,
+    stall_timeout: Option<Duration>,
+    transfers: Transfers,
+) -> Router {
     Router::new()
         .route("/download/{fileName}", get(download))
         .with_state(Downloads {
             files,
             block,
             stall_timeout,
+            transfers,
         })
 }
 
@@ -101,12 +109,17 @@ async fn download(
         Body::empty()
     } else {
         let wire = wire.map(|Extension(wire)| wire);
+        let watchdog = Watchdog::start(downloads.stall_timeout, wire.clone());
+        let transfer = match downloads.transfers.begin(watchdog) {
+            Ok(transfer) => transfer,
+            Err(refused) => return refused,
+        };
         Body::new(FileBody {
             block: downloads.block.0.clone(),
             position: start,
             end,
             call: call.map(|Extension(call)| call),
-            watchdog: Watchdog::start(downloads.stall_timeout, wire.clone()),
+            transfer: Some(transfer),
             wire,
         })
     };
@@ -205,7 +218,7 @@ pub struct FileBody {
     position: u64,
     end: u64,
     call: Option<Call>,
-    watchdog: Option<Watchdog>,
+    transfer: Option<Transfer>,
     wire: Option<Wire>,
 }
 
@@ -233,10 +246,13 @@ impl http_body::Body for FileBody {
         if let Some(call) = &this.call {
             call.count(length);
         }
+        if let Some(transfer) = &this.transfer {
+            transfer.moved(length);
+        }
         if this.position >= this.end
-            && let (Some(watchdog), Some(wire)) = (this.watchdog.take(), &this.wire)
+            && let (Some(transfer), Some(wire)) = (this.transfer.take(), &this.wire)
         {
-            wire.hold_until_flushed(Box::new(watchdog));
+            wire.hold_until_flushed(Box::new(transfer));
         }
         Poll::Ready(Some(Ok(Frame::data(chunk))))
     }
@@ -315,7 +331,7 @@ mod tests {
             position: start,
             end,
             call: None,
-            watchdog: None,
+            transfer: None,
             wire: None,
         }
         .collect()
@@ -352,7 +368,7 @@ mod tests {
             position: 2,
             end: 10,
             call: None,
-            watchdog: None,
+            transfer: None,
             wire: None,
         };
         assert_eq!(http_body::Body::size_hint(&body).exact(), Some(8));
