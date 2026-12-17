@@ -11,5 +11,6 @@ pub mod healthcheck;
 pub mod info;
 pub mod log;
 pub mod measuring;
+pub mod metrics;
 pub mod results;
 pub mod server;

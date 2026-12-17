@@ -10,12 +10,13 @@ use tower::ServiceExt;
 use crate::access::dev::DevTokens;
 use crate::access::{self, Access};
 use crate::answer;
-use crate::call;
+use crate::call::{self, Recorder};
 use crate::config::{Config, Vars};
 use crate::health;
 use crate::info;
 use crate::log::Log;
 use crate::measuring;
+use crate::metrics::{self, Metrics};
 use crate::results;
 use crate::results::store::{self, Store};
 use crate::server;
@@ -25,6 +26,18 @@ pub struct Context {
     pub config: Arc<Config>,
     pub log: Log,
     pub store: Option<Store>,
+    pub metrics: Metrics,
+}
+
+impl Context {
+    pub fn new(config: Config, log: Log, store: Option<Store>) -> Context {
+        Context {
+            config: Arc::new(config),
+            log,
+            store,
+            metrics: Metrics::new(),
+        }
+    }
 }
 
 pub async fn run(vars: Vars, log: Log, stop: impl Future<Output = ()> + Send) -> u8 {
@@ -47,17 +60,23 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
             None
         }
     };
-    let context = Context {
-        config: Arc::new(config),
-        log: log.clone(),
-        store,
-    };
+    let context = Context::new(config, log.clone(), store);
     let addr = &context.config.http_addr;
+    let timeouts = server::Timeouts::from_config(&context.config);
     let service = ServiceExt::<Request<Incoming>>::map_response(router(&context), answer::finish);
 
     let listener = server::bind(addr)
         .await
         .map_err(|error| format!("listen on {addr}: {error}"))?;
+    let metrics_listener = match &context.config.metrics_addr {
+        Some(metrics_addr) => Some((
+            server::bind(metrics_addr)
+                .await
+                .map_err(|error| format!("listen on {metrics_addr}: {error}"))?,
+            metrics_addr,
+        )),
+        None => None,
+    };
     let retention = match (&context.store, context.config.results_retention_days) {
         (Some(store), Some(days)) => Some(tokio::spawn(results::retention::keep(
             store.clone(),
@@ -67,19 +86,42 @@ async fn serve(vars: Vars, log: &Log, stop: impl Future<Output = ()> + Send) -> 
         _ => None,
     };
 
+    let metrics_server = metrics_listener.map(|(metrics_listener, metrics_addr)| {
+        log.info(
+            "starting metrics server",
+            &[("addr", Value::from(metrics_addr.to_string()))],
+        );
+        let (stop_metrics, metrics_stopped) = tokio::sync::oneshot::channel::<()>();
+        let service = ServiceExt::<Request<Incoming>>::map_response(
+            metrics::routes(context.metrics.clone()),
+            answer::finish,
+        );
+        let log = log.clone();
+        let task = tokio::spawn(async move {
+            server::serve(
+                metrics_listener,
+                service,
+                timeouts,
+                async {
+                    let _ = metrics_stopped.await;
+                },
+                &log,
+            )
+            .await;
+        });
+        (stop_metrics, task)
+    });
+
     log.info(
         "starting http server",
         &[("addr", Value::from(addr.to_string()))],
     );
-    server::serve(
-        listener,
-        service,
-        server::Timeouts::from_config(&context.config),
-        stop,
-        log,
-    )
-    .await;
+    server::serve(listener, service, timeouts, stop, log).await;
     log.info("http server stopped", &[]);
+    if let Some((stop_metrics, task)) = metrics_server {
+        drop(stop_metrics);
+        let _ = task.await;
+    }
     if let Some(retention) = retention {
         retention.abort();
     }
@@ -151,7 +193,10 @@ fn router(context: &Context) -> Router {
 fn called(context: &Context, routes: Router) -> Router {
     routes
         .route_layer(axum::middleware::from_fn_with_state(
-            context.log.clone(),
+            Recorder {
+                log: context.log.clone(),
+                metrics: context.metrics.clone(),
+            },
             call::record,
         ))
         .method_not_allowed_fallback(answer::method_not_allowed)

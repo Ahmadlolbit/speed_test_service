@@ -98,6 +98,7 @@ Feature: Storage
   Scenario: A write that fails answers 503 and keeps the log line
     Given the service has a database of its own
     And the database is migrated
+    And the service has a metrics port
     And the service runs
     And the database runs DROP TABLE speed_test_results
     When a good result arrives
@@ -106,6 +107,7 @@ Feature: Storage
     And the error message is "The result was not stored."
     And the log has a line "result" at level INFO
     And the log has a line "result not stored" at level ERROR
+    And the metrics show "speed_test_results_not_stored_total 1"
     And the log does not show the database address or its password
 
   Scenario: A write that hangs gives up after 3 seconds

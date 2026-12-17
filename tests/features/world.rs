@@ -27,6 +27,7 @@ pub struct Service {
     pub settings: BTreeMap<String, String>,
     pub bad_keys: Vec<String>,
     pub addr: SocketAddr,
+    pub metrics_addr: Option<SocketAddr>,
     pub log: Captured,
     pub exit_code: Option<u8>,
     pub stopped_in: Option<Duration>,
@@ -84,6 +85,7 @@ impl Service {
             settings: BTreeMap::from([("HTTP_ADDR".to_string(), addr.to_string())]),
             bad_keys: Vec::new(),
             addr,
+            metrics_addr: None,
             log: Captured::default(),
             exit_code: None,
             stopped_in: None,
@@ -152,9 +154,18 @@ impl Service {
         quiet || self.log.text().contains("starting http server")
     }
 
+    pub fn open_metrics_port(&mut self) {
+        let addr = free_addr();
+        self.metrics_addr = Some(addr);
+        self.set("METRICS_ADDR", &addr.to_string());
+    }
+
     fn move_to_a_new_port(&mut self) {
         self.addr = free_addr();
         self.set("HTTP_ADDR", &self.addr.to_string());
+        if self.metrics_addr.is_some() {
+            self.open_metrics_port();
+        }
         self.log = Captured::default();
         self.exit_code = None;
     }
@@ -235,6 +246,17 @@ impl Service {
         headers: &[(String, String)],
         body: Vec<u8>,
     ) -> Outcome {
+        self.send_to(self.addr, method, path, headers, body).await
+    }
+
+    pub async fn send_to(
+        &mut self,
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Outcome {
         let client = reqwest::Client::builder()
             .http1_only()
             .http1_title_case_headers()
@@ -245,7 +267,7 @@ impl Service {
             .map_err(|error| error.to_string())?;
         let method =
             reqwest::Method::from_bytes(method.as_bytes()).map_err(|error| error.to_string())?;
-        let mut request = client.request(method, format!("http://{}{path}", self.addr));
+        let mut request = client.request(method, format!("http://{addr}{path}"));
         for (name, value) in headers {
             request = request.header(name, value);
         }
@@ -580,7 +602,7 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
-fn free_addr() -> SocketAddr {
+pub fn free_addr() -> SocketAddr {
     StdListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .expect("a free port on 127.0.0.1")

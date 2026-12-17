@@ -15,6 +15,7 @@ use http_body::{Frame, SizeHint};
 
 use crate::answer;
 use crate::call::Call;
+use crate::metrics::Direction;
 use crate::server::Wire;
 
 use super::files::TestFiles;
@@ -110,7 +111,7 @@ async fn download(
     } else {
         let wire = wire.map(|Extension(wire)| wire);
         let watchdog = Watchdog::start(downloads.stall_timeout, wire.clone());
-        let transfer = match downloads.transfers.begin(watchdog) {
+        let transfer = match downloads.transfers.begin(Direction::Download, watchdog) {
             Ok(transfer) => transfer,
             Err(refused) => return refused,
         };

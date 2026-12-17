@@ -22,6 +22,7 @@ use crate::app::Context;
 use crate::client_ip;
 use crate::config::Config;
 use crate::log::Log;
+use crate::metrics::Metrics;
 use crate::server::Peer;
 
 use self::report::{MAX_BODY_BYTES, Report};
@@ -53,6 +54,7 @@ pub struct Entry {
 struct Results {
     config: Arc<Config>,
     log: Log,
+    metrics: Metrics,
     store: Option<Store>,
 }
 
@@ -62,6 +64,7 @@ pub fn routes(context: &Context) -> Router {
         .with_state(Results {
             config: context.config.clone(),
             log: context.log.clone(),
+            metrics: context.metrics.clone(),
             store: context.store.clone(),
         })
 }
@@ -94,12 +97,16 @@ async fn take(
         server: results.config.server_id.clone(),
     };
     log_result(&results.log, &result);
+    results
+        .metrics
+        .result(result.check.brand.as_deref(), &result.report);
     if let Some(store) = &results.store
         && let Err(error) = store.insert(&result).await
     {
         results
             .log
             .error("result not stored", &[("error", Value::from(error))]);
+        results.metrics.result_not_stored();
         return answer::error(
             StatusCode::SERVICE_UNAVAILABLE,
             "not_stored",

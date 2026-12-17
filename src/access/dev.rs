@@ -129,11 +129,11 @@ mod tests {
         .iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect();
-        let context = Context {
-            config: Arc::new(Config::load(&vars).unwrap()),
-            log: Log::new(std::io::sink()),
-            store: None,
-        };
+        let context = Context::new(
+            Config::load(&vars).unwrap(),
+            Log::new(std::io::sink()),
+            None,
+        );
         DevTokens::from_context(&context).unwrap()
     }
 

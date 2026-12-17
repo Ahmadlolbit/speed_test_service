@@ -15,6 +15,7 @@ use crate::answer;
 use crate::app::Context;
 use crate::call::short_path;
 use crate::log::Log;
+use crate::metrics::Metrics;
 
 use self::dev::DevTokens;
 use self::login::Login;
@@ -30,6 +31,7 @@ struct Doors {
     login: Option<Login>,
     tokens: Option<Verifier>,
     log: Log,
+    metrics: Metrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +91,7 @@ impl Access {
             login,
             tokens,
             log: context.log.clone(),
+            metrics: context.metrics.clone(),
         }))
     }
 
@@ -98,6 +101,7 @@ impl Access {
             login: Some(login),
             tokens: None,
             log: context.log.clone(),
+            metrics: context.metrics.clone(),
         })))
     }
 
@@ -136,6 +140,7 @@ impl Access {
                 ("reason", Value::from(refusal.as_str())),
             ],
         );
+        doors.metrics.unauthorized(refusal.as_str());
         let message = match (doors.tokens.is_some(), doors.login.is_some()) {
             (true, true) => "The token, or the username and password, is missing or wrong.",
             (true, false) => "The token is missing, wrong or expired.",
@@ -198,11 +203,11 @@ mod tests {
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
-        Context {
-            config: Arc::new(Config::load(&vars).unwrap()),
-            log: Log::new(std::io::sink()),
-            store: None,
-        }
+        Context::new(
+            Config::load(&vars).unwrap(),
+            Log::new(std::io::sink()),
+            None,
+        )
     }
 
     async fn caller_seen(context: &Context, authorization: Option<String>) -> (StatusCode, String) {

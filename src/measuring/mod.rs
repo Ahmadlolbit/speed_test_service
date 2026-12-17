@@ -14,7 +14,7 @@ use self::transfer::Transfers;
 
 pub fn routes(context: &Context) -> Router {
     let files = TestFiles::from_sizes_mb(&context.config.download_file_sizes_mb);
-    let transfers = Transfers::new(context.config.max_transfers);
+    let transfers = Transfers::new(context.config.max_transfers, context.metrics.clone());
     Router::new()
         .merge(files::routes(files.clone()))
         .merge(download::routes(

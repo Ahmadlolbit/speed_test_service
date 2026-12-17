@@ -6,6 +6,7 @@ mod download;
 mod files;
 mod info;
 mod login;
+mod metrics;
 mod results;
 pub mod sdk;
 mod service;

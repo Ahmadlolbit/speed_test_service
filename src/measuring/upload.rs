@@ -10,6 +10,7 @@ use http_body_util::BodyExt;
 
 use crate::answer;
 use crate::call::Call;
+use crate::metrics::Direction;
 
 use super::transfer::Transfers;
 
@@ -47,7 +48,7 @@ async fn upload(State(uploads): State<Uploads>, request: Request) -> Response {
     if declared.is_some_and(|length| length > limit) {
         return too_large(limit);
     }
-    let transfer = match uploads.transfers.begin(None) {
+    let transfer = match uploads.transfers.begin(Direction::Upload, None) {
         Ok(transfer) => transfer,
         Err(refused) => return refused,
     };
@@ -127,9 +128,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::metrics::Metrics;
 
     async fn send(limit: u64, request: Request) -> (StatusCode, Option<String>, String) {
-        let response = routes(limit, None, Transfers::new(None))
+        let response = routes(limit, None, Transfers::new(None, Metrics::new()))
             .oneshot(request)
             .await
             .unwrap();
@@ -201,10 +203,14 @@ mod tests {
         let chunks =
             futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(&[1; 10]))])
                 .chain(futures_util::stream::pending());
-        let response = routes(16, Some(Duration::from_secs(30)), Transfers::new(None))
-            .oneshot(post_body(Body::from_stream(chunks)))
-            .await
-            .unwrap();
+        let response = routes(
+            16,
+            Some(Duration::from_secs(30)),
+            Transfers::new(None, Metrics::new()),
+        )
+        .oneshot(post_body(Body::from_stream(chunks)))
+        .await
+        .unwrap();
         assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
         assert_eq!(response.headers()[header::CONNECTION], "close");
         let body = response.into_body().collect().await.unwrap().to_bytes();

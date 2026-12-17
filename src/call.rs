@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -14,28 +14,39 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::log::Log;
+use crate::metrics::{self, Metrics};
 
 pub const MAX_PATH_BYTES: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct Call(Arc<Record>);
 
+#[derive(Clone, Debug)]
+pub struct Recorder {
+    pub log: Log,
+    pub metrics: Metrics,
+}
+
 #[derive(Debug)]
 struct Record {
     log: Log,
+    metrics: Metrics,
     method: String,
     path: String,
+    route: String,
     started: Instant,
     status: AtomicU16,
     bytes: AtomicU64,
 }
 
 impl Call {
-    pub fn start(log: Log, method: &str, path: &str) -> Call {
+    pub fn start(recorder: &Recorder, method: &str, path: &str, route: Option<&str>) -> Call {
         Call(Arc::new(Record {
-            log,
+            log: recorder.log.clone(),
+            metrics: recorder.metrics.clone(),
             method: method.to_string(),
             path: short_path(path).to_string(),
+            route: route.unwrap_or(metrics::OTHER_PATH).to_string(),
             started: Instant::now(),
             status: AtomicU16::new(0),
             bytes: AtomicU64::new(0),
@@ -72,11 +83,25 @@ impl Drop for Record {
                 ("bytes", Value::from(self.bytes.load(Ordering::Relaxed))),
             ],
         );
+        self.metrics.call(&self.route, status);
     }
 }
 
-pub async fn record(State(log): State<Log>, mut request: Request, next: Next) -> Response {
-    let call = Call::start(log, request.method().as_str(), request.uri().path());
+pub async fn record(
+    State(recorder): State<Recorder>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str);
+    let call = Call::start(
+        &recorder,
+        request.method().as_str(),
+        request.uri().path(),
+        route,
+    );
     request.extensions_mut().insert(call.clone());
     let response = next.run(request).await;
     call.answered(response.status());
@@ -146,7 +171,14 @@ mod tests {
         }
     }
 
-    fn router(log: Log) -> Router {
+    fn recorder(buffer: &Buffer) -> Recorder {
+        Recorder {
+            log: Log::new(buffer.clone()),
+            metrics: Metrics::new(),
+        }
+    }
+
+    fn router(recorder: Recorder) -> Router {
         Router::new()
             .route(
                 "/ten",
@@ -163,13 +195,13 @@ mod tests {
                     "late"
                 }),
             )
-            .route_layer(axum::middleware::from_fn_with_state(log, record))
+            .route_layer(axum::middleware::from_fn_with_state(recorder, record))
     }
 
     #[tokio::test]
     async fn the_line_is_written_when_the_body_has_gone() {
         let buffer = Buffer::default();
-        let response = router(Log::new(buffer.clone()))
+        let response = router(recorder(&buffer))
             .oneshot(Request::get("/ten?x=1").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -192,7 +224,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_that_counts_nothing_says_0_bytes() {
         let buffer = Buffer::default();
-        let response = router(Log::new(buffer.clone()))
+        let response = router(recorder(&buffer))
             .oneshot(Request::get("/plain").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -218,8 +250,8 @@ mod tests {
     #[tokio::test]
     async fn a_call_dropped_before_its_answer_is_written_as_400() {
         let buffer = Buffer::default();
-        let call = router(Log::new(buffer.clone()))
-            .oneshot(Request::post("/wait").body(Body::empty()).unwrap());
+        let call =
+            router(recorder(&buffer)).oneshot(Request::post("/wait").body(Body::empty()).unwrap());
         assert!(
             tokio::time::timeout(Duration::from_millis(50), call)
                 .await
@@ -232,9 +264,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_call_is_counted_under_its_route_with_the_status_of_its_line() {
+        let buffer = Buffer::default();
+        let recorder = recorder(&buffer);
+        let metrics = recorder.metrics.clone();
+        let router = Router::new()
+            .route("/item/{name}", get(|| async { StatusCode::NOT_FOUND }))
+            .route_layer(axum::middleware::from_fn_with_state(recorder, record));
+        for path in ["/item/a", "/item/b%20c", "/elsewhere"] {
+            let response = router
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            response.into_body().collect().await.unwrap();
+        }
+        let text = metrics.text().unwrap();
+        assert!(
+            text.contains("speed_test_calls_total{path=\"/item/{name}\",status=\"404\"} 2\n"),
+            "{text}"
+        );
+        assert!(!text.contains("elsewhere"), "{text}");
+        assert!(!text.contains("b%20c"), "{text}");
+        assert_eq!(buffer.lines().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_call_without_a_route_is_counted_as_other() {
+        let buffer = Buffer::default();
+        let recorder = recorder(&buffer);
+        drop(Call::start(&recorder, "GET", "/anything", None));
+        let text = recorder.metrics.text().unwrap();
+        assert!(
+            text.contains("speed_test_calls_total{path=\"other\",status=\"400\"} 1\n"),
+            "{text}"
+        );
+        assert_eq!(buffer.lines()[0]["path"], "/anything");
+    }
+
+    #[tokio::test]
     async fn an_unknown_path_writes_no_line() {
         let buffer = Buffer::default();
-        let response = router(Log::new(buffer.clone()))
+        let response = router(recorder(&buffer))
             .oneshot(Request::get("/other").body(Body::empty()).unwrap())
             .await
             .unwrap();
