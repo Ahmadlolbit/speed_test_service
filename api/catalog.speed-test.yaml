@@ -1,0 +1,11 @@
+project:
+  id: speed-test
+
+apis:
+  - id: speed-test
+    source:
+      collection: collections/speed-test.postman_collection.json
+    expect:
+      operations: 5
+      securitySchemes:
+        - basicAuth
